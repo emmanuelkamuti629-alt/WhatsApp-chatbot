@@ -78,12 +78,17 @@ You are Manny, a natural, intelligent and multilingual WhatsApp conversational a
 const app = express();
 app.use(express.json({ limit: '1mb' }));
 
+// Start HTTP listener immediately so Render opens the port right away
+const server = app.listen(config.port, '0.0.0.0', () => {
+  console.log('[' + new Date().toISOString() + '] [SUCCESS] HTTP listening', config.port);
+});
+
 const mongoClient = new MongoClient(config.mongoUri || '', {
   serverSelectionTimeoutMS: 10000,
   maxPoolSize: 30
 });
 
-// Silent Baileys internal logger to prevent group/session retry noise
+// Silent Baileys logger prevents Signal/group session retry noise in Render logs
 const logger = pino({ level: 'silent' });
 
 let aiClient = null;
@@ -423,7 +428,7 @@ function normalizeIncomingMessage(message) {
   let wrapper = null;
   let isViewOnce = false;
 
-  for (let depth = 0; depth < 10 && current && typeof current === 'object'; depth++) {
+  for (let depth = 0; depth < 12 && current && typeof current === 'object'; depth++) {
     if (current.ephemeralMessage && current.ephemeralMessage.message) {
       current = current.ephemeralMessage.message;
       continue;
@@ -523,32 +528,40 @@ function guessExt(mime, fn) {
   return map[mime] || 'bin';
 }
 
-// Reliable view-once media downloader using downloadContentFromMessage first
+async function streamToBuffer(stream) {
+  const chunks = [];
+  for await (const chunk of stream) {
+    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  }
+  return Buffer.concat(chunks);
+}
+
+// Reliable view-once downloader: downloadContentFromMessage first, downloadMediaMessage fallback
 async function downloadViewOnceBuffer(account, originalMsg, inner, type) {
   const media = inner[type + 'Message'];
   let lastErr = null;
 
-  // Method 1: direct downloadContentFromMessage on the media object
-  for (let attempt = 0; attempt <= config.viewOnceDownloadRetries; attempt++) {
-    try {
-      const stream = await downloadContentFromMessage(media, type);
-      const chunks = [];
-      for await (const chunk of stream) chunks.push(chunk);
-      const buf = Buffer.concat(chunks);
+  // Method 1: direct decrypt/download from media object
+  if (typeof downloadContentFromMessage === 'function' && media) {
+    for (let attempt = 0; attempt <= config.viewOnceDownloadRetries; attempt++) {
+      try {
+        const stream = await downloadContentFromMessage(media, type);
+        const buf = await streamToBuffer(stream);
 
-      if (!buf || !buf.length) throw new Error('Empty media buffer');
-      if (buf.length > config.viewOnceMaxBytes) {
-        throw new Error(`Media too large: ${buf.length} bytes`);
+        if (!buf || !buf.length) throw new Error('Empty media buffer');
+        if (buf.length > config.viewOnceMaxBytes) {
+          throw new Error(`Media too large: ${buf.length} bytes`);
+        }
+        return buf;
+      } catch (e) {
+        lastErr = e;
+        log('WARN', 'downloadContentFromMessage attempt failed', {
+          account: account.id,
+          attempt: attempt + 1,
+          error: e.message
+        });
+        await sleep(800 * (attempt + 1));
       }
-      return buf;
-    } catch (e) {
-      lastErr = e;
-      log('WARN', 'downloadContentFromMessage attempt failed', {
-        account: account.id,
-        attempt: attempt + 1,
-        error: e.message
-      });
-      await sleep(800 * (attempt + 1));
     }
   }
 
@@ -562,7 +575,7 @@ async function downloadViewOnceBuffer(account, originalMsg, inner, type) {
         });
       }
     } catch (e) {
-      log('WARN', 'Safe reuploadRequest failed', e.message);
+      log('WARN', 'safe reuploadRequest failed', e.message);
     }
   };
 
@@ -609,7 +622,8 @@ async function handleViewOnce(account, msg, normalized) {
   if (!type) {
     log('INFO', 'View-once detected without media', {
       account: account.id,
-      wrapper
+      wrapper,
+      keys: Object.keys(inner || {})
     });
     return true;
   }
@@ -909,17 +923,17 @@ async function processIncoming(account, msg) {
   const originalMsg = msg;
 
   const normalized = normalizeIncomingMessage(originalMsg.message);
-  const innerType =
-    voType(normalized.inner) ||
-    Object.keys(normalized.inner || {}).find(k => k !== 'messageContextInfo');
+  const innerKeys = Object.keys(normalized.inner || {}).filter(
+    k => k !== 'messageContextInfo'
+  );
 
   log('INFO', 'Incoming message', {
     account: account.id,
     chat: maskJid(jid),
     fromMe: !!originalMsg.key.fromMe,
-    type: innerType || 'unknown',
     isViewOnce: normalized.isViewOnce,
-    wrapper: normalized.wrapper || null
+    wrapper: normalized.wrapper || null,
+    innerKeys
   });
 
   // 1. CAPTURE VIEW-ONCE FIRST (unconditionally)
@@ -1503,10 +1517,6 @@ app.get(['/', '/index.html'], (req, res) => {
 });
 
 app.use((req, res) => res.status(404).json({ error: 'Route not found.' }));
-
-const server = app.listen(config.port, '0.0.0.0', () => {
-  log('SUCCESS', 'HTTP listening', config.port);
-});
 
 async function startBot() {
   try {
