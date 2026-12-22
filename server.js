@@ -49,7 +49,8 @@ const config = {
   mediaAiMaxBytes: 6 * 1024 * 1024,
   statusEngagement: true,
   autoStickers: true,
-  autoAudioStickers: true
+  autoAudioStickers: true,
+  autoVoiceOnText: true
 };
 
 const personality = `
@@ -62,7 +63,7 @@ You are Manny, a natural, intelligent and multilingual WhatsApp conversational a
 - Do not repeatedly announce that you are an AI.
 
 2. STRICT LANGUAGE MATCHING
-- Every text reply MUST follow the language of the latest incoming message.
+- Every TEXT reply MUST follow the language of the latest incoming message.
 - English = English ONLY. Kiswahili = Kiswahili ONLY. Sheng = Sheng ONLY.
 - French = French, Spanish = Spanish, Arabic = Arabic, Chinese = Chinese, etc.
 - Never use Kiswahili because an earlier message had Kiswahili.
@@ -90,15 +91,14 @@ You are Manny, a natural, intelligent and multilingual WhatsApp conversational a
 - If the user sends a sticker, understand its joke/vibe and reply naturally.
 - If the user sends a voice note or audio sticker, understand the audio/context and reply naturally.
 - NEVER send back the same sticker or same audio. Always generate a NEW matching reaction.
-- If a sticker would enhance your reply, append exactly one directive at the end:
-  [STICKER: short visual description of a fresh matching cartoon sticker]
-- If a voice note/audio reaction would enhance your reply (especially for voice notes/audio stickers or when asked for voice/sound):
-  - For a spoken voice note, append:
-    [VOICE: short casual English phrase spoken by a 20-year-old guy]
-  - For a sound effect, append:
-    [AUDIO_STICKER: laugh|boing|drumroll|ding|sad|buzz]
-- Voice note phrases MUST always be in casual English suitable for a young 20-year-old male voice, even if the chat language is different.
-- Never explain the [STICKER: ...], [VOICE: ...] or [AUDIO_STICKER: ...] directives to the user.
+- Even if the user texts in plain text, you MAY decide to reply with a voice note when it feels natural, fun, personal, or adds vibe.
+- Voice note phrases MUST ALWAYS be in casual English suitable for a 20-year-old guy (e.g. "Yo that's wild, tell me more!", "Haha bro you got me", "Sup, how's your day going?").
+- Directives you can append at the end of your reply:
+  * [STICKER: short visual description of a fresh matching cartoon sticker]
+  * [VOICE: short casual English phrase for a 20-year-old male] (sends text + voice note)
+  * [VOICE_ONLY: short casual English phrase for a 20-year-old male] (replies ONLY with a voice note, no text)
+  * [AUDIO_STICKER: laugh|boing|drumroll|ding|sad|buzz] (sound effect)
+- Never explain the directives to the user.
 
 7. GROUPS & STATUS
 - Understand group context, distinguish participants, match each speaker's language.
@@ -191,10 +191,6 @@ function adminAuth(req, res, next) {
   next();
 }
 
-// =====================================================
-// SOCKET LEASE LOCK
-// =====================================================
-
 async function acquireSocketLock(accountId) {
   if (!socketLocksCol) return true;
   const now = new Date();
@@ -264,10 +260,6 @@ async function releaseAllSocketLocks() {
   catch (e) {}
 }
 
-// =====================================================
-// SETTINGS & AUTH
-// =====================================================
-
 async function loadSettings() {
   const s = await settingsCol.findOne({ _id: 'global' });
   if (s) {
@@ -276,13 +268,15 @@ async function loadSettings() {
     if (typeof s.statusEngagement === 'boolean') config.statusEngagement = s.statusEngagement;
     if (typeof s.autoStickers === 'boolean') config.autoStickers = s.autoStickers;
     if (typeof s.autoAudioStickers === 'boolean') config.autoAudioStickers = s.autoAudioStickers;
+    if (typeof s.autoVoiceOnText === 'boolean') config.autoVoiceOnText = s.autoVoiceOnText;
   }
   log('INFO', 'Settings loaded', {
     botPower,
     groupMessaging,
     statusEngagement: config.statusEngagement,
     autoStickers: config.autoStickers,
-    autoAudioStickers: config.autoAudioStickers
+    autoAudioStickers: config.autoAudioStickers,
+    autoVoiceOnText: config.autoVoiceOnText
   });
 }
 
@@ -296,6 +290,7 @@ async function saveSettings() {
         statusEngagement: config.statusEngagement,
         autoStickers: config.autoStickers,
         autoAudioStickers: config.autoAudioStickers,
+        autoVoiceOnText: config.autoVoiceOnText,
         updatedAt: new Date()
       }
     },
@@ -566,10 +561,6 @@ async function isCooling(accountId, aliases) {
   return Date.now() - latest < config.privateChatCooldown;
 }
 
-// =====================================================
-// NORMALIZATION & MEDIA DOWNLOAD
-// =====================================================
-
 function voType(m) {
   if (!m) return null;
   if (m.imageMessage) return 'image';
@@ -753,10 +744,6 @@ async function downloadMediaSafe(account, originalMsg, inner, type) {
   throw lastErr || new Error(`${type} download failed`);
 }
 
-// =====================================================
-// VIEW-ONCE CAPTURE
-// =====================================================
-
 async function handleViewOnce(account, msg, normalized) {
   const inner = normalized.inner;
   const wrapper = normalized.wrapper || 'unknown';
@@ -835,10 +822,6 @@ async function handleViewOnce(account, msg, normalized) {
   return true;
 }
 
-// =====================================================
-// AUDIO TRANSCODING HELPERS
-// =====================================================
-
 function runFfmpeg(args, inputBuffer) {
   return new Promise((resolve, reject) => {
     if (!ffmpegPath) return reject(new Error('ffmpeg-static not installed'));
@@ -913,10 +896,6 @@ async function convertToM4a(buf) {
   }
   return null;
 }
-
-// =====================================================
-// MEDIA UNDERSTANDING FOR AI
-// =====================================================
 
 async function buildMediaForAI(account, originalMsg, normalized, caption) {
   const inner = normalized.inner || {};
@@ -1092,10 +1071,6 @@ async function buildMediaForAI(account, originalMsg, normalized, caption) {
   };
 }
 
-// =====================================================
-// IMAGE STICKER GENERATION
-// =====================================================
-
 async function fetchImageBufferFromPrompt(prompt) {
   const clean = String(prompt || 'cute expressive reaction sticker').slice(0, 180);
   const url = `https://image.pollinations.ai/prompt/${encodeURIComponent(clean + ', funny WhatsApp reaction sticker, cartoon illustration, bold outlines, expressive, clean background, no watermark, no duplicate meme')}?width=512&height=512&nologo=true&seed=${Math.floor(Math.random() * 1000000)}`;
@@ -1213,10 +1188,6 @@ Bot reply: ${replyText || '(reaction)'}
   return `fresh funny cartoon reaction sticker matching reply: ${String(replyText || userMessage || 'chat joke').slice(0, 90)}`;
 }
 
-// =====================================================
-// MALE ENGLISH 20YO TTS + AUDIO STICKER / VOICE
-// =====================================================
-
 function detectLanguageSimple(text) {
   const t = String(text || '').trim();
   if (!t) return 'en';
@@ -1264,7 +1235,6 @@ async function fetchMaleEnglishTts(text) {
   const clean = String(text || '').trim().slice(0, 190);
   if (!clean) throw new Error('Empty TTS text');
 
-  // 1. StreamElements Polly male English voices (Joey = young male, Matthew, Brian)
   const voices = ['Joey', 'Matthew', 'Brian'];
   for (const voice of voices) {
     try {
@@ -1295,7 +1265,6 @@ async function fetchMaleEnglishTts(text) {
     }
   }
 
-  // 2. Fallback: Google Translate TTS (en) + ffmpeg pitch/tempo shift to sound young male
   try {
     const url = `https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&ttsspeed=1&tl=en&q=${encodeURIComponent(clean)}`;
     const controller = new AbortController();
@@ -1316,7 +1285,6 @@ async function fetchMaleEnglishTts(text) {
 
       if (ffmpegPath) {
         try {
-          // Lower formant/pitch slightly and speed up slightly for a young male timbre
           const shifted = await runFfmpeg(
             ['-vn', '-af', 'asetrate=44100*0.86,aresample=44100,atempo=1.12', '-f', 'mp3'],
             buf
@@ -1370,7 +1338,7 @@ function synthesizeSoundEffect(kind) {
     const pulses = [0.08, 0.1, 0.09, 0.11, 0.08, 0.12];
     for (let p = 0; p < pulses.length; p++) {
       const n = Math.floor(sr * pulses[p]);
-      const freq = 150 + (p % 2 ? 35 : -15); // deeper male-ish chuckle
+      const freq = 150 + (p % 2 ? 35 : -15);
       for (let i = 0; i < n; i++) {
         const t = i / sr;
         const env = Math.sin(Math.PI * (i / n)) * 0.4;
@@ -1444,7 +1412,6 @@ async function synthesizeAudioBuffer(directive, forceVoiceNote) {
   const raw = String(directive || '').trim();
   if (!raw) throw new Error('Empty audio directive');
 
-  // Sound effect directives
   const sfxMatch = raw.match(/^(sfx|sound|effect)\s*[:\-]\s*(.+)$/i);
   if (sfxMatch) {
     return { buf: synthesizeSoundEffect(sfxMatch[2]), mime: 'audio/wav', kind: 'sfx' };
@@ -1454,7 +1421,6 @@ async function synthesizeAudioBuffer(directive, forceVoiceNote) {
     return { buf: synthesizeSoundEffect(raw), mime: 'audio/wav', kind: 'sfx' };
   }
 
-  // Voice note / spoken audio: MUST be male English 20yo
   const englishText = forceVoiceNote ? await ensureEnglishVoiceText(raw) : raw;
 
   const tts = await fetchMaleEnglishTts(englishText);
@@ -1553,7 +1519,7 @@ async function sendAudioStickerOrVoice(account, jid, directive, quoted, forcePtt
             messageId: result.key.id,
             senderJid: 'self',
             senderName: 'Manny',
-            text: `[Audio/${synth.kind === 'sfx' ? 'SFX' : 'Voice'}: ${String(directive).slice(0, 120)}]`,
+            text: `[${synth.kind === 'sfx' ? 'SFX' : 'Voice'}: ${String(directive).slice(0, 120)}]`,
             direction: 'outgoing',
             source: 'bot'
           });
@@ -1590,20 +1556,16 @@ async function sendAudioStickerOrVoice(account, jid, directive, quoted, forcePtt
 
 async function generateMatchingAudioDirective(account, originalMsg, normalized, userMessage, replyText, mediaInfo, isVoiceNote) {
   if (!aiClient) {
-    return {
-      type: 'voice',
-      content: 'Hey, that was wild man, tell me more!'
-    };
+    return { type: 'voice', content: 'Hey, that was wild man, tell me more!' };
   }
 
   try {
     const prompt = `
-Create ONE short audio reaction directive for a WhatsApp ${isVoiceNote ? 'voice note' : 'audio sticker'} matching this conversation.
+Create ONE short audio reaction directive for a WhatsApp ${isVoiceNote ? 'voice note' : 'audio sticker/voice reply'} matching this conversation.
 Rules:
 - Do NOT copy/repeat the incoming audio.
-- For spoken voice reply: MUST be casual English spoken by a 20-year-old guy, max 10 words.
-- Or a sound effect: laugh, boing, drumroll, ding, sad, buzz.
-- Output ONLY the English phrase or the sound effect name. No quotes, no labels.
+- MUST be casual English spoken by a 20-year-old guy, max 10 words.
+- Output ONLY the English phrase. No quotes, no labels.
 
 User message/audio context: ${mediaInfo && mediaInfo.textFallback ? mediaInfo.textFallback : (userMessage || '(audio)')}
 Bot reply: ${replyText || '(reaction)'}
@@ -1620,7 +1582,7 @@ Bot reply: ${replyText || '(reaction)'}
       messages: [
         {
           role: 'system',
-          content: 'You write short casual English voice replies for a 20-year-old male or sound-effect names for fresh WhatsApp audio reactions. Never echo the incoming audio.'
+          content: 'You write short casual English voice replies for a 20-year-old male for fresh WhatsApp audio reactions. Never echo the incoming audio.'
         },
         { role: 'user', content: parts }
       ],
@@ -1636,21 +1598,15 @@ Bot reply: ${replyText || '(reaction)'}
     log('WARN', 'Matching audio directive generation failed', e.message);
   }
 
-  return {
-    type: 'voice',
-    content: 'Haha nice one bro, that is cool!'
-  };
+  return { type: 'voice', content: 'Haha nice one bro, that is cool!' };
 }
-
-// =====================================================
-// DIRECTIVE PARSER
-// =====================================================
 
 function parseDirectives(text) {
   let str = String(text || '');
   let stickerPrompt = null;
   let audioDirective = null;
   let audioForcePtt = true;
+  let voiceOnly = false;
 
   const stickerMatch = str.match(/\[STICKER:\s*([^\]]{2,180})\]/i);
   if (stickerMatch) {
@@ -1658,20 +1614,26 @@ function parseDirectives(text) {
     str = str.replace(stickerMatch[0], '');
   }
 
+  const voiceOnlyMatch = str.match(/\[VOICE_ONLY:\s*([^\]]{2,180})\]/i);
+  if (voiceOnlyMatch) {
+    audioDirective = voiceOnlyMatch[1].trim();
+    audioForcePtt = true;
+    voiceOnly = true;
+    str = str.replace(voiceOnlyMatch[0], '');
+  }
+
   const audioMatch = str.match(/\[(AUDIO_STICKER|VOICE):\s*([^\]]{2,180})\]/i);
-  if (audioMatch) {
+  if (audioMatch && !audioDirective) {
     audioForcePtt = audioMatch[1].toUpperCase() === 'VOICE';
     audioDirective = audioMatch[2].trim();
+    str = str.replace(audioMatch[0], '');
+  } else if (audioMatch) {
     str = str.replace(audioMatch[0], '');
   }
 
   const cleaned = str.replace(/\n{3,}/g, '\n\n').trim();
-  return { text: cleaned, stickerPrompt, audioDirective, audioForcePtt };
+  return { text: cleaned, stickerPrompt, audioDirective, audioForcePtt, voiceOnly };
 }
-
-// =====================================================
-// STATUS ENGAGEMENT (DETECT + LIKE + REPLY)
-// =====================================================
 
 function resolveStatusAuthor(account, msg) {
   const k = msg.key || {};
@@ -1729,7 +1691,6 @@ async function processStatus(account, msg) {
   });
 
   try {
-    // 1. Mark status as viewed
     try {
       if (account.sock && typeof account.sock.readMessages === 'function') {
         await account.sock.readMessages([msg.key]);
@@ -1738,7 +1699,6 @@ async function processStatus(account, msg) {
       log('WARN', 'Status readMessages failed', e.message);
     }
 
-    // 2. Pick reaction emoji based on caption/media
     let reaction = '❤️';
     const lowerCaption = String(caption || '').toLowerCase();
     if (/😂|🤣|lol|funny|haha|joke|meme/.test(lowerCaption)) reaction = '😂';
@@ -1751,7 +1711,6 @@ async function processStatus(account, msg) {
     else if (mediaInfo.primaryKind === 'video') reaction = '🎬';
     else if (mediaInfo.primaryKind === 'sticker') reaction = '😄';
 
-    // 3. Like/react to status
     try {
       const reactKey = {
         remoteJid: 'status@broadcast',
@@ -1771,7 +1730,6 @@ async function processStatus(account, msg) {
       log('WARN', 'Status react failed', e.message);
     }
 
-    // 4. Generate AI comment
     let comment = '';
     if (aiClient) {
       try {
@@ -1802,7 +1760,6 @@ Do NOT say "How can I help you". Keep it warm and human, max 14 words. No quotes
       }
     }
 
-    // 5. Reply to status author (quoted status reply -> DM)
     if (comment && author.dmJid) {
       let replied = false;
 
@@ -1866,18 +1823,15 @@ Do NOT say "How can I help you". Keep it warm and human, max 14 words. No quotes
   }
 }
 
-// =====================================================
-// AI REPLY GENERATION
-// =====================================================
-
 async function generateReply(account, originalMsg, normalized, userMessage, senderJid) {
-  if (!aiClient) return { text: null, stickerPrompt: null, audioDirective: null, audioForcePtt: true, mediaInfo: null };
+  if (!aiClient) return { text: null, stickerPrompt: null, audioDirective: null, audioForcePtt: true, voiceOnly: false, mediaInfo: null };
 
   const accountId = account.id;
   const chatId = originalMsg.key.remoteJid;
   const inner = normalized.inner || {};
   const isStickerIncoming = !!inner.stickerMessage;
   const isAudioIncoming = !!inner.audioMessage;
+  const isPlainText = !normalized.hasMedia && !!userMessage;
 
   try {
     const history = await getHistory(accountId, chatId);
@@ -1947,9 +1901,11 @@ Rules:
 - ${
   isAudioIncoming
     ? 'The user sent a voice note or audio sticker. Include [VOICE: short casual English phrase for a 20-year-old male voice] OR [AUDIO_STICKER: laugh|boing|drumroll|ding|sad|buzz] for a BRAND-NEW matching audio reaction. NEVER copy the incoming audio.'
-    : 'If a voice/audio reaction would enhance your reply, append [VOICE: short casual English phrase] or [AUDIO_STICKER: laugh|boing|drumroll|ding].'
+    : (config.autoVoiceOnText
+        ? 'Even though the user sent plain text, you MAY choose to reply with a voice note when it fits the vibe. Append [VOICE: short casual English phrase for a 20-year-old male] to send text + voice, OR [VOICE_ONLY: short casual English phrase] to reply ONLY with a voice note.'
+        : 'If a voice/audio reaction would enhance your reply, append [VOICE: short casual English phrase] or [AUDIO_STICKER: laugh|boing|drumroll|ding].')
 }
-- Voice note text MUST be in English, natural and youthful for a 20-year-old guy.
+- Voice note text MUST be casual English suitable for a 20-year-old guy, regardless of chat language.
 `;
 
     const userContentParts = [];
@@ -1982,7 +1938,8 @@ Rules:
         mediaInfo.textFallback || '',
         userMessage || '',
         isAudioIncoming ? 'User sent a voice/audio message. Reply naturally and include [VOICE: short casual English phrase for a 20-year-old male].' : '',
-        isStickerIncoming ? 'User sent a sticker. Reply naturally and include [STICKER: fresh matching reaction].' : ''
+        isStickerIncoming ? 'User sent a sticker. Reply naturally and include [STICKER: fresh matching reaction].' : '',
+        isPlainText && config.autoVoiceOnText ? 'You may reply with [VOICE: ...] or [VOICE_ONLY: ...] in casual English for a 20yo male if it fits.' : ''
       ].filter(Boolean).join('\n');
 
       r = await aiClient.chat.completions.create({
@@ -2019,12 +1976,13 @@ Rules:
       stickerPrompt: parsed.stickerPrompt || null,
       audioDirective: parsed.audioDirective || null,
       audioForcePtt: parsed.audioForcePtt,
+      voiceOnly: parsed.voiceOnly,
       mediaInfo
     };
   } catch (e) {
     aiConnected = false;
     log('ERROR', 'Gemini reply failed', e);
-    return { text: null, stickerPrompt: null, audioDirective: null, audioForcePtt: true, mediaInfo: null };
+    return { text: null, stickerPrompt: null, audioDirective: null, audioForcePtt: true, voiceOnly: false, mediaInfo: null };
   }
 }
 
@@ -2122,10 +2080,6 @@ async function announceGroups(enabled) {
     }
   } finally { announcingGroups = false; }
 }
-
-// =====================================================
-// PROCESS INCOMING MESSAGES
-// =====================================================
 
 async function processIncoming(account, msg) {
   if (!msg || !msg.key || !msg.key.remoteJid) return;
@@ -2256,14 +2210,16 @@ async function processIncoming(account, msg) {
   let stickerPrompt = result.stickerPrompt;
   let audioDirective = result.audioDirective;
   let audioForcePtt = result.audioForcePtt !== false;
+  let voiceOnly = result.voiceOnly === true;
 
   const isStickerIncoming = !!inner.stickerMessage;
   const isAudioIncoming = !!inner.audioMessage;
   const isVoiceNoteIncoming = isAudioIncoming && inner.audioMessage.ptt === true;
+  const isPlainText = !isStickerIncoming && !isAudioIncoming && !inner.imageMessage && !inner.videoMessage && !inner.documentMessage && !!userMessage;
 
   const lowerMsg = String(userMessage || '').toLowerCase();
   const explicitlyAskedSticker = /sticker|stika/i.test(lowerMsg);
-  const explicitlyAskedAudio = /voice|audio|sound|sauti|ongea|sema kwa sauti|audio sticker|voice note/i.test(lowerMsg);
+  const explicitlyAskedAudio = /voice|audio|sound|sauti|ongea|sema kwa sauti|audio sticker|voice note|voice reply/i.test(lowerMsg);
 
   if (config.autoStickers && (isStickerIncoming || explicitlyAskedSticker)) {
     const aiPromptLooksLikeEcho =
@@ -2285,7 +2241,6 @@ async function processIncoming(account, msg) {
     const aiAudioLooksLikeEcho =
       audioDirective && /same audio|copy audio|identical|repeat/i.test(audioDirective);
 
-    // Incoming voice note => reply with male English voice note (ptt: true)
     if (isVoiceNoteIncoming) {
       audioForcePtt = true;
       if (!audioDirective || aiAudioLooksLikeEcho) {
@@ -2315,6 +2270,12 @@ async function processIncoming(account, msg) {
     }
   }
 
+  // Plain text: if AI chose [VOICE_ONLY: ...] or [VOICE: ...], honor voice note
+  if (isPlainText && audioDirective) {
+    audioForcePtt = true;
+    if (voiceOnly) replyText = null;
+  }
+
   if (!replyText && !stickerPrompt && !audioDirective) return;
   if (!account.connected || !botPower) return;
   if (isGroup && !groupMessaging) return;
@@ -2323,7 +2284,7 @@ async function processIncoming(account, msg) {
 
   const quoteTarget = normalized.isViewOnce ? null : originalMsg;
 
-  if (replyText) {
+  if (replyText && !voiceOnly) {
     await sendText(account, jid, replyText, quoteTarget, 'bot');
     log('SUCCESS', 'Reply sent', { account: account.id, chat: maskJid(jid) });
   }
@@ -2345,10 +2306,6 @@ function scheduleReconnect(a, delay) {
   }, delay || 5000);
   a.reconnectTimer.unref?.();
 }
-
-// =====================================================
-// WHATSAPP CONNECTION
-// =====================================================
 
 async function connectAccount(accountId, options) {
   options = options || {};
@@ -2614,6 +2571,7 @@ function getStatus() {
     statusEngagement: config.statusEngagement,
     autoStickers: config.autoStickers,
     autoAudioStickers: config.autoAudioStickers,
+    autoVoiceOnText: config.autoVoiceOnText,
     stickerEngine: sharp ? 'sharp+webp' : 'missing-sharp',
     audioEngine: ffmpegPath ? 'ffmpeg+male-en-tts+sfx' : 'male-en-tts+sfx',
     voiceProfile: 'male-English-20yo',
@@ -2877,6 +2835,7 @@ app.get('/health', (req, res) => {
     statusEngagement: config.statusEngagement,
     autoStickers: config.autoStickers,
     autoAudioStickers: config.autoAudioStickers,
+    autoVoiceOnText: config.autoVoiceOnText,
     stickerEngine: sharp ? 'sharp+webp' : 'missing-sharp',
     audioEngine: ffmpegPath ? 'ffmpeg+male-en-tts+sfx' : 'male-en-tts+sfx',
     voiceProfile: 'male-English-20yo',
