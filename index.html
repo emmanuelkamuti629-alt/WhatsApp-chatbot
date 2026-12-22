@@ -1,5 +1,3 @@
-HTML
-
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -46,6 +44,40 @@ button:disabled{opacity:.5;cursor:not-allowed}
  body{padding:12px}
  .card{padding:15px}
 }
+
+/* ============ VIEW-ONCE STYLES ============ */
+.vo-filters{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-bottom:8px}
+@media(max-width:600px){.vo-filters{grid-template-columns:1fr}}
+.vo-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px;margin-top:12px}
+.vo-item{position:relative;background:#0f172a;border:1px solid #334155;border-radius:10px;overflow:hidden;cursor:pointer;transition:.15s}
+.vo-item:hover{border-color:#38bdf8;transform:translateY(-2px)}
+.vo-thumb{width:100%;height:130px;display:flex;align-items:center;justify-content:center;background:#0f172a;color:#94a3b8;font-size:14px;overflow:hidden}
+.vo-thumb img,.vo-thumb video{width:100%;height:100%;object-fit:cover;display:block}
+.vo-thumb .vo-icon{font-size:36px}
+.vo-meta{padding:8px;font-size:12px;color:#cbd5e1;border-top:1px solid #334155}
+.vo-meta .vo-name{font-weight:bold;color:#e5e7eb;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.vo-meta .vo-sub{color:#94a3b8;font-size:11px;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.vo-type-badge{position:absolute;top:6px;left:6px;background:rgba(2,132,199,.9);color:white;font-size:10px;font-weight:bold;padding:3px 7px;border-radius:5px;text-transform:uppercase;letter-spacing:.5px}
+.vo-size-badge{position:absolute;top:6px;right:6px;background:rgba(15,23,42,.85);color:#cbd5e1;font-size:10px;padding:3px 6px;border-radius:5px}
+.vo-empty{text-align:center;padding:30px;color:#94a3b8;font-size:14px}
+.vo-count{margin-top:8px;color:#94a3b8;font-size:13px}
+
+/* Modal viewer */
+.vo-modal{position:fixed;inset:0;background:rgba(0,0,0,.85);z-index:9999;display:flex;align-items:center;justify-content:center;padding:20px}
+.vo-modal.hidden{display:none}
+.vo-modal-content{background:#172033;border:1px solid #334155;border-radius:14px;max-width:900px;width:100%;max-height:92vh;overflow:hidden;display:flex;flex-direction:column}
+.vo-modal-header{display:flex;justify-content:space-between;align-items:center;padding:14px 18px;border-bottom:1px solid #334155}
+.vo-modal-title{font-weight:bold;color:#38bdf8;font-size:16px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-right:10px}
+.vo-modal-close{background:#dc2626;color:white;border:0;border-radius:6px;width:34px;height:34px;font-size:18px;cursor:pointer;flex-shrink:0;line-height:1}
+.vo-modal-body{padding:18px;overflow:auto;flex:1;display:flex;align-items:center;justify-content:center;min-height:200px;background:#0b1120}
+.vo-modal-body img{max-width:100%;max-height:65vh;border-radius:8px}
+.vo-modal-body video{max-width:100%;max-height:65vh;border-radius:8px;background:black}
+.vo-modal-body audio{width:100%}
+.vo-modal-body iframe{width:100%;height:65vh;border:1px solid #334155;border-radius:8px;background:white}
+.vo-modal-footer{padding:14px 18px;border-top:1px solid #334155;display:flex;flex-wrap:wrap;gap:8px;justify-content:space-between;align-items:center}
+.vo-modal-meta{font-size:13px;color:#94a3b8;line-height:1.6;flex:1;min-width:200px}
+.vo-modal-meta strong{color:#cbd5e1}
+.vo-modal-actions{display:flex;gap:6px;flex-wrap:wrap}
 </style>
 </head>
 
@@ -183,6 +215,64 @@ button:disabled{opacity:.5;cursor:not-allowed}
 <div id="sendResult" class="status">Message status will appear here.</div>
 </div>
 
+<!-- ===================================================== -->
+<!-- NEW: VIEW-ONCE MEDIA -->
+<!-- ===================================================== -->
+<div class="card">
+<h2>View-Once Media</h2>
+<p class="muted">Copies of view-once photos, videos, audio and documents received on your linked accounts. Click an item to view, download or delete it.</p>
+
+<div class="vo-filters">
+<select id="voAccountFilter">
+<option value="">All accounts</option>
+</select>
+<select id="voTypeFilter">
+<option value="">All types</option>
+<option value="image">Images</option>
+<option value="video">Videos</option>
+<option value="audio">Audio</option>
+<option value="document">Documents</option>
+</select>
+<select id="voChatFilter">
+<option value="">All chats</option>
+</select>
+</div>
+
+<div class="actions">
+<button class="secondary" onclick="loadViewOnce()">REFRESH</button>
+<button class="secondary" onclick="clearViewOnceFilters()">CLEAR FILTERS</button>
+</div>
+
+<div id="voStatus" class="status">Waiting for authentication...</div>
+<div id="voCount" class="vo-count"></div>
+<div id="voGrid" class="vo-grid"></div>
+</div>
+
+</div>
+
+<!-- ===================================================== -->
+<!-- NEW: VIEW-ONCE MODAL VIEWER -->
+<!-- ===================================================== -->
+<div id="voModal" class="vo-modal hidden">
+<div class="vo-modal-content">
+<div class="vo-modal-header">
+<div class="vo-modal-title" id="voModalTitle">View-Once Media</div>
+<button class="vo-modal-close" onclick="closeViewOnceModal()">×</button>
+</div>
+
+<div class="vo-modal-body" id="voModalBody">
+<div class="vo-empty">Loading media...</div>
+</div>
+
+<div class="vo-modal-footer">
+<div class="vo-modal-meta" id="voModalMeta"></div>
+<div class="vo-modal-actions">
+<button class="success" id="voModalDownload">DOWNLOAD</button>
+<button class="danger" id="voModalDelete">DELETE</button>
+</div>
+</div>
+
+</div>
 </div>
 
 <script>
@@ -190,6 +280,11 @@ let adminToken = localStorage.getItem("nonchalant_admin_token") || "";
 let accounts = [];
 let pairingAccountId = null;
 let statusTimer = null;
+
+// View-once state
+let viewOnceItems = [];
+let viewOnceModalItem = null;
+let viewOnceModalObjectUrl = null;
 
 document.getElementById("adminToken").value = adminToken;
 
@@ -225,12 +320,58 @@ async function api(url, options = {}) {
   return data;
 }
 
+/**
+ * Fetch raw binary (for view-once media) with auth header.
+ * Returns a Blob.
+ */
+async function apiBinary(url) {
+  const headers = {};
+  if (adminToken) headers["x-admin-token"] = adminToken;
+
+  const response = await fetch(url, { headers });
+
+  if (!response.ok) {
+    if (response.status === 401 || response.status === 403) {
+      throw new Error("Invalid admin token.");
+    }
+    throw new Error("Failed to load media. HTTP " + response.status);
+  }
+
+  return response.blob();
+}
+
 function showMessage(id, message) {
   document.getElementById(id).textContent = message;
 }
 
 function sleep(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+function humanBytes(bytes) {
+  if (!bytes && bytes !== 0) return "";
+  if (bytes < 1024) return bytes + " B";
+  if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + " KB";
+  return (bytes / (1024 * 1024)).toFixed(2) + " MB";
+}
+
+function formatDate(value) {
+  try {
+    const date = new Date(value);
+    if (isNaN(date.getTime())) return "";
+    return date.toLocaleString();
+  } catch {
+    return "";
+  }
+}
+
+function shortJid(jid) {
+  if (!jid) return "";
+  const parts = String(jid).split("@");
+  const num = parts[0];
+  const suffix = parts[1] ? "@" + parts[1] : "";
+  if (num.length <= 8) return num + suffix;
+  return num.slice(0, 4) + "…" + num.slice(-4) + suffix;
 }
 
 // ==================================================
@@ -273,6 +414,14 @@ function clearToken() {
   showMessage("tokenMessage", "Saved token cleared.");
   showMessage("systemStatus", "Enter your admin token to continue.");
   showMessage("accountsList", "Authentication required.");
+
+  // Reset view-once UI
+  viewOnceItems = [];
+  renderViewOnceGrid();
+  showMessage("voStatus", "Authentication required.");
+  document.getElementById("voCount").textContent = "";
+  document.getElementById("voAccountFilter").innerHTML = "<option value=''>All accounts</option>";
+  document.getElementById("voChatFilter").innerHTML = "<option value=''>All chats</option>";
 }
 
 // ==================================================
@@ -308,6 +457,21 @@ function populateAccountSelectors() {
   });
 
   updateTakeoverDisplay();
+
+  // Populate view-once account filter (all accounts, not just connected,
+  // so old media from disconnected accounts is still visible).
+  const voSelect = document.getElementById("voAccountFilter");
+  const oldVoVal = voSelect.value;
+  voSelect.innerHTML = "<option value=''>All accounts</option>";
+  accounts.forEach(account => {
+    const option = document.createElement("option");
+    option.value = account.id;
+    option.textContent = account.label || account.id;
+    voSelect.appendChild(option);
+  });
+  if ([...voSelect.options].some(o => o.value === oldVoVal)) {
+    voSelect.value = oldVoVal;
+  }
 }
 
 // ==================================================
@@ -425,7 +589,9 @@ async function loadStatus() {
       " | Bot: " +
       (data.botPower ? "ON" : "OFF") +
       " | Group Messaging: " +
-      (data.groupMessaging ? "ON" : "OFF")
+      (data.groupMessaging ? "ON" : "OFF") +
+      " | View-Once Capture: " +
+      (data.viewOnceCapture ? "ON" : "OFF")
     );
 
     accounts = Array.isArray(data.accounts) ? data.accounts : [];
@@ -434,6 +600,12 @@ async function loadStatus() {
     populateAccountSelectors();
     updatePairingDisplay();
     updateTakeoverDisplay();
+
+    // First-time load of view-once list once authenticated.
+    if (!viewOnceLoaded) {
+      viewOnceLoaded = true;
+      loadViewOnce();
+    }
 
   } catch (error) {
     showMessage("systemStatus", error.message);
@@ -578,7 +750,6 @@ async function requestPairingCode() {
     let result = null;
     let lastError = null;
 
-    // Retry briefly if the WhatsApp socket is still starting.
     for (let attempt = 1; attempt <= 15; attempt++) {
       try {
         result = await api(
@@ -746,6 +917,7 @@ async function disconnectAccount(id) {
     showMessage("systemStatus", "Account disconnected and removed.");
 
     await loadStatus();
+    await loadViewOnce();
 
   } catch (error) {
     showMessage("systemStatus", error.message);
@@ -796,6 +968,398 @@ async function sendMessage() {
     showMessage("sendResult", error.message);
   }
 }
+
+// ==================================================
+// VIEW-ONCE GALLERY
+// ==================================================
+
+let viewOnceLoaded = false;
+
+function clearViewOnceFilters() {
+  document.getElementById("voAccountFilter").value = "";
+  document.getElementById("voTypeFilter").value = "";
+  document.getElementById("voChatFilter").value = "";
+  loadViewOnce();
+}
+
+async function loadViewOnce() {
+  if (!adminToken) {
+    showMessage("voStatus", "Enter your admin token above.");
+    return;
+  }
+
+  const accountId = document.getElementById("voAccountFilter").value;
+  const mediaType = document.getElementById("voTypeFilter").value;
+
+  const params = new URLSearchParams();
+  if (accountId) params.set("accountId", accountId);
+  if (mediaType) params.set("mediaType", mediaType);
+  params.set("limit", "100");
+
+  try {
+    showMessage("voStatus", "Loading view-once media...");
+
+    const data = await api("/api/view-once?" + params.toString());
+
+    viewOnceItems = Array.isArray(data.items) ? data.items : [];
+
+    renderViewOnceGrid();
+    populateChatFilter();
+
+    showMessage("voStatus", "View-once media loaded.");
+    document.getElementById("voCount").textContent =
+      viewOnceItems.length + " item(s)";
+
+  } catch (error) {
+    showMessage("voStatus", "Could not load view-once media: " + error.message);
+    viewOnceItems = [];
+    renderViewOnceGrid();
+    document.getElementById("voCount").textContent = "";
+  }
+}
+
+function populateChatFilter() {
+  const select = document.getElementById("voChatFilter");
+  const oldValue = select.value;
+
+  const chatSet = new Map();
+  viewOnceItems.forEach(item => {
+    if (item.chatId && !chatSet.has(item.chatId)) {
+      const label = item.isGroup
+        ? "Group: " + shortJid(item.chatId)
+        : shortJid(item.chatId);
+      chatSet.set(item.chatId, label);
+    }
+  });
+
+  select.innerHTML = "<option value=''>All chats</option>";
+
+  for (const [jid, label] of chatSet) {
+    const option = document.createElement("option");
+    option.value = jid;
+    option.textContent = label;
+    select.appendChild(option);
+  }
+
+  if ([...select.options].some(o => o.value === oldValue)) {
+    select.value = oldValue;
+  }
+}
+
+function renderViewOnceGrid() {
+  const grid = document.getElementById("voGrid");
+  grid.innerHTML = "";
+
+  const chatFilter = document.getElementById("voChatFilter").value;
+
+  const items = viewOnceItems.filter(item => {
+    if (chatFilter && item.chatId !== chatFilter) return false;
+    return true;
+  });
+
+  if (!items.length) {
+    const empty = document.createElement("div");
+    empty.className = "vo-empty";
+    empty.textContent = viewOnceItems.length
+      ? "No items match the selected chat."
+      : "No view-once media captured yet.";
+    grid.appendChild(empty);
+    return;
+  }
+
+  items.forEach(item => {
+    const card = document.createElement("div");
+    card.className = "vo-item";
+    card.onclick = () => openViewOnceModal(item);
+
+    const thumb = document.createElement("div");
+    thumb.className = "vo-thumb";
+
+    const badge = document.createElement("div");
+    badge.className = "vo-type-badge";
+    badge.textContent = item.mediaType || "file";
+
+    const sizeBadge = document.createElement("div");
+    sizeBadge.className = "vo-size-badge";
+    sizeBadge.textContent = humanBytes(item.size);
+
+    // Lazy thumbnail for images (fetched with auth header).
+    if (item.mediaType === "image") {
+      const placeholder = document.createElement("div");
+      placeholder.className = "vo-icon";
+      placeholder.textContent = "🖼️";
+      thumb.appendChild(placeholder);
+
+      // Async load thumbnail
+      apiBinary("/api/view-once/" + encodeURIComponent(item._id))
+        .then(blob => {
+          const img = document.createElement("img");
+          img.src = URL.createObjectURL(blob);
+          img.alt = item.filename || "view-once image";
+          img.onload = () => {
+            URL.revokeObjectURL(img.src);
+            // Note: we can't revoke immediately after load if we
+            // still want the image visible. Keep the URL alive;
+            // it's small and cleared on refresh.
+          };
+          thumb.innerHTML = "";
+          thumb.appendChild(img);
+          thumb.appendChild(badge);
+          thumb.appendChild(sizeBadge);
+        })
+        .catch(() => {
+          // Keep placeholder on error.
+        });
+
+    } else if (item.mediaType === "video") {
+      const placeholder = document.createElement("div");
+      placeholder.className = "vo-icon";
+      placeholder.textContent = "🎬";
+      thumb.appendChild(placeholder);
+
+    } else if (item.mediaType === "audio") {
+      const placeholder = document.createElement("div");
+      placeholder.className = "vo-icon";
+      placeholder.textContent = "🎵";
+      thumb.appendChild(placeholder);
+
+    } else {
+      const placeholder = document.createElement("div");
+      placeholder.className = "vo-icon";
+      placeholder.textContent = "📄";
+      thumb.appendChild(placeholder);
+    }
+
+    thumb.appendChild(badge);
+    thumb.appendChild(sizeBadge);
+
+    const meta = document.createElement("div");
+    meta.className = "vo-meta";
+
+    const name = document.createElement("div");
+    name.className = "vo-name";
+    name.textContent =
+      item.caption ||
+      item.filename ||
+      (item.mediaType ? item.mediaType + " message" : "View-once");
+
+    const sub = document.createElement("div");
+    sub.className = "vo-sub";
+    sub.textContent =
+      (item.senderName || shortJid(item.senderJid) || "Unknown") +
+      " · " + formatDate(item.savedAt);
+
+    meta.appendChild(name);
+    meta.appendChild(sub);
+
+    card.appendChild(thumb);
+    card.appendChild(meta);
+
+    grid.appendChild(card);
+  });
+}
+
+// ==================================================
+// VIEW-ONCE MODAL
+// ==================================================
+
+function openViewOnceModal(item) {
+  viewOnceModalItem = item;
+
+  const modal = document.getElementById("voModal");
+  const body = document.getElementById("voModalBody");
+  const title = document.getElementById("voModalTitle");
+  const meta = document.getElementById("voModalMeta");
+
+  modal.classList.remove("hidden");
+
+  title.textContent =
+    item.caption ||
+    item.filename ||
+    (item.mediaType ? item.mediaType + " view-once" : "View-Once Media");
+
+  body.innerHTML = "<div class='vo-empty'>Loading media...</div>";
+
+  meta.innerHTML = "";
+
+  const metaRows = [
+    ["Type", item.mediaType || "-"],
+    ["Sender", (item.senderName || shortJid(item.senderJid) || "-")],
+    ["Chat", shortJid(item.chatId) + (item.isGroup ? " (group)" : "")],
+    ["Size", humanBytes(item.size)],
+    ["Saved", formatDate(item.savedAt)],
+    ["Account", item.accountLabel || item.accountId || "-"]
+  ];
+
+  metaRows.forEach(([label, value]) => {
+    const row = document.createElement("div");
+    const strong = document.createElement("strong");
+    strong.textContent = label + ": ";
+    row.appendChild(strong);
+    row.appendChild(document.createTextNode(String(value)));
+    meta.appendChild(row);
+  });
+
+  document.getElementById("voModalDownload").onclick = () => {
+    downloadViewOnceItem(item);
+  };
+
+  document.getElementById("voModalDelete").onclick = () => {
+    deleteViewOnceItem(item);
+  };
+
+  // Load binary
+  apiBinary("/api/view-once/" + encodeURIComponent(item._id))
+    .then(blob => {
+      viewOnceModalObjectUrl = URL.createObjectURL(blob);
+
+      body.innerHTML = "";
+
+      if (item.mediaType === "image") {
+        const img = document.createElement("img");
+        img.src = viewOnceModalObjectUrl;
+        img.alt = item.filename || "view-once image";
+        body.appendChild(img);
+
+      } else if (item.mediaType === "video") {
+        const video = document.createElement("video");
+        video.src = viewOnceModalObjectUrl;
+        video.controls = true;
+        video.autoplay = true;
+        video.playsInline = true;
+        body.appendChild(video);
+
+      } else if (item.mediaType === "audio") {
+        const audio = document.createElement("audio");
+        audio.src = viewOnceModalObjectUrl;
+        audio.controls = true;
+        body.appendChild(audio);
+
+      } else {
+        // Document / unknown — embed as iframe if PDF, else offer download.
+        if (item.mimetype === "application/pdf") {
+          const iframe = document.createElement("iframe");
+          iframe.src = viewOnceModalObjectUrl;
+          body.appendChild(iframe);
+        } else {
+          const div = document.createElement("div");
+          div.className = "vo-empty";
+          div.textContent = "Preview not available for this file type. Use Download.";
+          body.appendChild(div);
+        }
+      }
+    })
+    .catch(error => {
+      body.innerHTML = "";
+      const div = document.createElement("div");
+      div.className = "vo-empty";
+      div.textContent = "Could not load media: " + error.message;
+      body.appendChild(div);
+    });
+}
+
+function closeViewOnceModal() {
+  document.getElementById("voModal").classList.add("hidden");
+
+  // Revoke object URL
+  if (viewOnceModalObjectUrl) {
+    URL.revokeObjectURL(viewOnceModalObjectUrl);
+    viewOnceModalObjectUrl = null;
+  }
+
+  // Pause video/audio if present
+  const body = document.getElementById("voModalBody");
+  const media = body.querySelector("video, audio");
+  if (media) {
+    try { media.pause(); } catch {}
+  }
+
+  body.innerHTML = "";
+  viewOnceModalItem = null;
+}
+
+// Close modal on backdrop click
+document.getElementById("voModal").addEventListener("click", event => {
+  if (event.target.id === "voModal") {
+    closeViewOnceModal();
+  }
+});
+
+// Close modal on Escape
+document.addEventListener("keydown", event => {
+  if (event.key === "Escape") {
+    const modal = document.getElementById("voModal");
+    if (!modal.classList.contains("hidden")) {
+      closeViewOnceModal();
+    }
+  }
+});
+
+// ==================================================
+// DOWNLOAD & DELETE
+// ==================================================
+
+function downloadViewOnceItem(item) {
+  if (!item || !item._id) return;
+
+  // Fetch with auth header, then trigger download via blob URL.
+  apiBinary("/api/view-once/" + encodeURIComponent(item._id) + "/download")
+    .then(blob => {
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "viewonce_" + item.messageId + "." + (item.extension || "bin");
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    })
+    .catch(error => {
+      alert("Download failed: " + error.message);
+    });
+}
+
+async function deleteViewOnceItem(item) {
+  if (!item || !item._id) return;
+
+  if (!confirm(
+    "Permanently delete this view-once media from MongoDB? This cannot be undone."
+  )) {
+    return;
+  }
+
+  try {
+    await api("/api/view-once/" + encodeURIComponent(item._id), {
+      method: "DELETE"
+    });
+
+    // Close modal if open for this item
+    if (viewOnceModalItem && viewOnceModalItem._id === item._id) {
+      closeViewOnceModal();
+    }
+
+    await loadViewOnce();
+
+  } catch (error) {
+    alert("Delete failed: " + error.message);
+  }
+}
+
+// ==================================================
+// FILTER LISTENERS
+// ==================================================
+
+document.getElementById("voAccountFilter").addEventListener("change", () => {
+  loadViewOnce();
+});
+
+document.getElementById("voTypeFilter").addEventListener("change", () => {
+  loadViewOnce();
+});
+
+document.getElementById("voChatFilter").addEventListener("change", () => {
+  renderViewOnceGrid();
+});
 
 // ==================================================
 // INITIAL LOAD AND AUTOMATIC REFRESH
