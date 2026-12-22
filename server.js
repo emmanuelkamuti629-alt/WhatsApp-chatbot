@@ -110,7 +110,6 @@ const accounts = new Map();
 const startedAt = new Date();
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
-// In-memory caches for Baileys retry decryption
 const rawMessageCache = new Map();
 const retryCounterCache = new Map();
 
@@ -439,10 +438,6 @@ async function isCooling(accountId, aliases) {
   return Date.now() - latest < config.privateChatCooldown;
 }
 
-// =====================================================
-// RECURSIVE MESSAGE NORMALIZER (EPHEMERAL + VIEW-ONCE)
-// =====================================================
-
 function voType(m) {
   if (!m) return null;
   if (m.imageMessage) return 'image';
@@ -569,7 +564,6 @@ async function downloadViewOnceBuffer(account, originalMsg, inner, type) {
   const media = inner[type + 'Message'];
   let lastErr = null;
 
-  // Method 1: downloadContentFromMessage directly (best for view-once)
   if (typeof downloadContentFromMessage === 'function' && media) {
     for (let attempt = 0; attempt <= config.viewOnceDownloadRetries; attempt++) {
       try {
@@ -593,7 +587,6 @@ async function downloadViewOnceBuffer(account, originalMsg, inner, type) {
     }
   }
 
-  // Method 2: downloadMediaMessage fallback with safely caught reupload
   const safeReupload = async m => {
     try {
       if (account.sock && typeof account.sock.updateMediaMessage === 'function') {
@@ -954,7 +947,6 @@ async function processIncoming(account, msg) {
   const isGroup = jid.endsWith('@g.us');
   const originalMsg = msg;
 
-  // Cache raw message immediately for retry decryption (getMessage)
   if (originalMsg.message) {
     await saveRawMessage(account.id, originalMsg);
   }
@@ -1067,7 +1059,6 @@ async function processIncoming(account, msg) {
   if (!isGroup && account.manualTakeover) return;
   if (!isGroup && await isCooling(account.id, checkList)) return;
 
-  // Do not quote view-once envelopes (causes bad-request on WhatsApp Web API)
   const quoteTarget = normalized.isViewOnce ? null : originalMsg;
 
   await sendText(account, jid, reply, quoteTarget, 'bot');
@@ -1086,10 +1077,6 @@ function scheduleReconnect(a, delay) {
     connectAccount(a.id).catch(e => log('ERROR', 'Reconnect failed', e.message));
   }, delay || 5000);
 }
-
-// =====================================================
-// WHATSAPP CONNECTION (WORKING PAIRING PRESERVED)
-// =====================================================
 
 async function connectAccount(accountId, options) {
   options = options || {};
@@ -1147,7 +1134,7 @@ async function connectAccount(accountId, options) {
       browser: Browsers.macOS('Chrome'),
       qrTimeout: 120000,
       markOnlineOnConnect: true,
-      emitOwnEvents: false,
+      emitOwnEvents: true,
       syncFullHistory: false,
       connectTimeoutMs: 60000,
       keepAliveIntervalMs: 25000,
@@ -1519,6 +1506,11 @@ app.get('/api/view-once', adminAuth, async (req, res) => {
       .sort({ savedAt: -1, createdAt: -1 })
       .limit(limit)
       .toArray();
+
+    log('INFO', 'View-once list requested', {
+      filter: f,
+      count: items.length
+    });
 
     res.json({ success: true, count: items.length, items });
   } catch (e) {
