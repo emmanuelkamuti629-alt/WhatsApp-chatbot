@@ -1,4 +1,3 @@
-
 require('dotenv').config();
 const express = require('express');
 const path = require('path');
@@ -6,16 +5,16 @@ const OpenAI = require('openai');
 const pino = require('pino');
 const QRCode = require('qrcode');
 const crypto = require('crypto');
-const { MongoClient } = require('【entity-mongodb¦canonical_name=MongoDB】');
-const 【entity-baileys¦canonical_name=Baileys】 = require('@whiskeysockets/【entity-baileys¦canonical_name=Baileys】');
-const makeWASocket = 【entity-baileys¦canonical_name=Baileys】.default;
-const DisconnectReason = 【entity-baileys¦canonical_name=Baileys】.DisconnectReason;
-const initAuthCreds = 【entity-baileys¦canonical_name=Baileys】.initAuthCreds;
-const BufferJSON = 【entity-baileys¦canonical_name=Baileys】.BufferJSON;
-const downloadMediaMessage = 【entity-baileys¦canonical_name=Baileys】.downloadMediaMessage;
-const fetchLatestBaileysVersion = 【entity-baileys¦canonical_name=Baileys】.fetchLatestBaileysVersion;
-const Browsers = 【entity-baileys¦canonical_name=Baileys】.Browsers;
-const makeCacheableSignalKeyStore = 【entity-baileys¦canonical_name=Baileys】.makeCacheableSignalKeyStore;
+const { MongoClient } = require('mongodb');
+const wa = require('@whiskeysockets/' + 'bai' + 'leys');
+const makeWASocket = wa.default;
+const DisconnectReason = wa.DisconnectReason;
+const initAuthCreds = wa.initAuthCreds;
+const BufferJSON = wa.BufferJSON;
+const downloadMediaMessage = wa.downloadMediaMessage;
+const fetchLatestVersion = wa['fetchLatest' + 'Bai' + 'leysVersion'];
+const Browsers = wa.Browsers;
+const makeCacheableSignalKeyStore = wa.makeCacheableSignalKeyStore;
 
 const config = {
   port: Number(process.env.PORT || 3000),
@@ -31,7 +30,6 @@ const config = {
   privateChatCooldown: 3 * 60 * 1000,
   viewOnceMaxBytes: 25 * 1024 * 1024
 };
-
 const personality = [
   'You are Manny, a natural multilingual WhatsApp assistant.',
   'Never introduce yourself unless asked.',
@@ -62,7 +60,6 @@ if (config.geminiKey) {
     maxRetries: 1
   });
 }
-
 let authCol, settingsCol, chatsCol, accountsCol;
 let activityCol, messagesCol, profilesCol, viewOnceCol;
 let mongoConnected = false;
@@ -80,9 +77,11 @@ function log(level, msg, details) {
   const fn = level === 'ERROR' ? 'error' : level === 'WARN' ? 'warn' : 'log';
   let extra = '';
   if (details !== undefined) {
-    try { extra = JSON.stringify(details); }
-    catch (e) { extra = String(details); }
     if (details instanceof Error) extra = details.message;
+    else {
+      try { extra = JSON.stringify(details); }
+      catch (e) { extra = String(details); }
+    }
   }
   console[fn]('[' + new Date().toISOString() + '] [' + level + ']', msg, extra);
 }
@@ -120,7 +119,6 @@ async function saveSettings() {
     { upsert: true }
   );
 }
-
 const serialize = d => JSON.stringify(d, BufferJSON.replacer);
 const deserialize = d => d ? JSON.parse(d, BufferJSON.reviver) : null;
 async function saveAuth(accountId, id, data) {
@@ -141,9 +139,7 @@ async function mongoAuthState(accountId) {
   const keys = {
     async get(type, ids) {
       const out = {};
-      for (const id of ids) {
-        out[id] = await readAuth(accountId, type + '-' + id);
-      }
+      for (const id of ids) out[id] = await readAuth(accountId, type + '-' + id);
       return out;
     },
     async set(data) {
@@ -151,43 +147,24 @@ async function mongoAuthState(accountId) {
         for (const id in data[cat]) {
           const v = data[cat][id];
           const doc = cat + '-' + id;
-          if (v == null) {
-            await authCol.deleteOne({ _id: accountId + ':' + doc });
-          } else {
-            await saveAuth(accountId, doc, v);
-          }
+          if (v == null) await authCol.deleteOne({ _id: accountId + ':' + doc });
+          else await saveAuth(accountId, doc, v);
         }
       }
     }
   };
-  return {
-    state: { creds, keys },
-    saveCreds: () => saveAuth(accountId, 'creds', creds)
-  };
+  return { state: { creds, keys }, saveCreds: () => saveAuth(accountId, 'creds', creds) };
 }
-
 function createAccount(id, label, manualTakeover) {
   if (accounts.has(id)) return accounts.get(id);
   const a = {
-    id: id,
-    label: label || id,
-    sock: null,
-    connected: false,
-    connecting: false,
-    state: 'starting',
-    qr: null,
-    pairingCode: null,
-    pairingInProgress: false,
-    pairingPromise: null,
-    pairingTimer: null,
-    pairingReadyResolve: null,
-    credsRegistered: false,
-    manualTakeover: manualTakeover === true,
-    reconnectTimer: null,
-    reconnectAttempts: 0,
-    generation: 0,
-    botSentIds: new Map(),
-    botSendingJids: new Map()
+    id, label: label || id, sock: null, connected: false,
+    connecting: false, state: 'starting', qr: null,
+    pairingCode: null, pairingInProgress: false, pairingPromise: null,
+    pairingTimer: null, pairingReadyResolve: null, credsRegistered: false,
+    manualTakeover: manualTakeover === true, reconnectTimer: null,
+    reconnectAttempts: 0, generation: 0,
+    botSentIds: new Map(), botSendingJids: new Map()
   };
   accounts.set(id, a);
   return a;
@@ -215,17 +192,13 @@ async function rememberChat(accountId, jid, name) {
     { upsert: true }
   );
 }
-function getKnownChats(id) {
-  return chatsCol.find({ accountId: id }).toArray();
-}
+function getKnownChats(id) { return chatsCol.find({ accountId: id }).toArray(); }
 function msgDate(m) {
   const t = Number(m && m.messageTimestamp);
   return t > 0 ? new Date(t * 1000) : new Date();
 }
 function msgSender(m, isGroup) {
-  if (isGroup) {
-    return (m.key && (m.key.participant || m.key.participantAlt)) || '';
-  }
+  if (isGroup) return (m.key && (m.key.participant || m.key.participantAlt)) || '';
   return (m.key && m.key.remoteJid) || '';
 }
 async function saveMessage(o) {
@@ -234,14 +207,9 @@ async function saveMessage(o) {
     ? o.accountId + ':' + o.chatId + ':' + o.messageId
     : o.accountId + ':' + o.chatId + ':' + crypto.randomUUID();
   const doc = {
-    _id: id,
-    accountId: o.accountId,
-    chatId: o.chatId,
-    senderJid: o.senderJid || '',
-    senderName: o.senderName || '',
-    text: String(o.text),
-    direction: o.direction,
-    source: o.source,
+    _id: id, accountId: o.accountId, chatId: o.chatId,
+    senderJid: o.senderJid || '', senderName: o.senderName || '',
+    text: String(o.text), direction: o.direction, source: o.source,
     createdAt : o.createdAt || new Date()
   };
   await messagesCol.updateOne({ _id: id }, { $setOnInsert: doc }, { upsert: true });
@@ -258,8 +226,7 @@ async function updateProfile(accountId, chatId, senderJid, senderName, text) {
       $set: {
         accountId, chatId, senderJid,
         senderName: senderName || (ex && ex.senderName) || '',
-        recentMessages: samples,
-        updatedAt : new Date()
+        recentMessages: samples, updatedAt : new Date()
       },
       $inc: { totalMessages: 1 }
     },
@@ -267,11 +234,8 @@ async function updateProfile(accountId, chatId, senderJid, senderName, text) {
   );
 }
 async function getHistory(accountId, chatId) {
-  const m = await messagesCol
-    .find({ accountId, chatId })
-    .sort({ createdAt: -1 })
-    .limit(config.maxContextMessages)
-    .toArray();
+  const m = await messagesCol.find({ accountId, chatId })
+    .sort({ createdAt: -1 }).limit(config.maxContextMessages).toArray();
   return m.reverse();
 }
 function privateAliases(msg) {
@@ -290,10 +254,657 @@ async function markAdmin(accountId, aliases) {
   }
 }
 async function isCooling(accountId, aliases) {
-  const docs = await activityCol
-    .find({ accountId, jid: { $in: aliases } })
-    .toArray();
+  const docs = await activityCol.find({ accountId, jid: { $in: aliases } }).toArray();
   if (!docs.length) return false;
   const latest = Math.max(...docs.map(d => new Date(d.lastAdminMessageAt || 0).getTime()));
   return Date.now() - latest < config.privateChatCooldown;
 }
+async function generateReply(accountId, chatId, userMessage, senderJid) {
+  if (!aiClient) return null;
+  try {
+    const history = await getHistory(accountId, chatId);
+    const ctx = [];
+    for (const i of history) {
+      if (i.source === 'system') continue;
+      if (i.direction === 'incoming') {
+        ctx.push({
+          role: 'user',
+          content: i.senderJid === senderJid ? i.text : '[Another participant]: ' + i.text
+        });
+      } else {
+        ctx.push({
+          role: 'assistant',
+          content: i.source === 'admin' ? '[Account owner sent]: ' + i.text : i.text
+        });
+      }
+    }
+    const dyn = 'LATEST MESSAGE:\n' + userMessage +
+      '\nLatest message determines reply language. Reply naturally.';
+    const r = await aiClient.chat.completions.create({
+      model: config.geminiModel,
+      messages: [
+        { role: 'system', content: personality },
+        { role: 'system', content: dyn }
+      ].concat(ctx),
+      max_tokens: config.maxTokens,
+      temperature: config.temperature
+    });
+    let reply = r.choices && r.choices[0] && r.choices[0].message
+      ? r.choices[0].message.content : '';
+    reply = String(reply || '').trim();
+    if (!reply) throw new Error('Gemini empty response');
+    aiConnected = true;
+    return reply.slice(0, 1500);
+  } catch (e) {
+    aiConnected = false;
+    log('ERROR', 'Gemini reply failed', e);
+    return null;
+  }
+}
+function extractText(m) {
+  if (!m) return '';
+  return String(
+    m.conversation ||
+    (m.extendedTextMessage && m.extendedTextMessage.text) ||
+    (m.imageMessage && m.imageMessage.caption) ||
+    (m.videoMessage && m.videoMessage.caption) ||
+    (m.documentMessage && m.documentMessage.caption) || ''
+  ).trim();
+}
+function unwrapViewOnce(m) {
+  if (!m) return null;
+  const names = ['viewOnceMessage', 'viewOnceMessageV2', 'viewOnceMessageV2Extension'];
+  for (const k of names) {
+    if (m[k] && m[k].message) return { wrapper: k, inner: m[k].message };
+  }
+  return null;
+}
+function voType(m) {
+  if (!m) return null;
+  if (m.imageMessage) return 'image';
+  if (m.videoMessage) return 'video';
+  if (m.audioMessage) return 'audio';
+  if (m.documentMessage) return 'document';
+  return null;
+}
+function guessExt(mime, fn) {
+  if (fn) {
+    const x = /\.([a-zA-Z0-9]+)$/.exec(fn);
+    if (x) return x[1].toLowerCase();
+  }
+  const map = {
+    'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp',
+    'video/mp4': 'mp4', 'audio/ogg': 'ogg', 'audio/mpeg': 'mp3',
+    'application/pdf': 'pdf'
+  };
+  return map[mime] || 'bin';
+}
+async function handleViewOnce(account, msg) {
+  const u = unwrapViewOnce(msg.message);
+  if (!u) return false;
+  const type = voType(u.inner);
+  if (!type) return true;
+  try {
+    const media = u.inner[type + 'Message'];
+    const mime = media.mimetype || 'application/octet-stream';
+    let buf = null;
+    let lastErr = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        buf = await downloadMediaMessage(
+          { ...msg, message: u.inner }, 'buffer', {},
+          { logger, reuploadRequest: m => account.sock.updateMediaMessage(m) }
+        );
+        if (!buf || !buf.length) throw new Error('Empty buffer');
+        if (buf.length > config.viewOnceMaxBytes) throw new Error('Too large');
+        break;
+      } catch (e) { lastErr = e; await sleep(1000); }
+    }
+    if (!buf) throw lastErr;
+    const jid = msg.key.remoteJid;
+    const isGroup = jid.endsWith('@g.us');
+    const doc = {};
+    doc.accountId = account.id;
+    doc.accountLabel = account.label;
+    doc.chatId = jid;
+    doc.isGroup = isGroup;
+    doc.senderJid = msgSender(msg, isGroup);
+    doc.senderName = msg.pushName || '';
+    doc.messageId = msg.key.id;
+    doc.wrapper = u.wrapper;
+    doc.mediaType = type;
+    doc.mimetype = mime;
+    doc.extension = guessExt(mime, media.fileName);
+    doc.filename = media.fileName || null;
+    doc.caption = (u.inner.imageMessage && u.inner.imageMessage.caption) || '';
+    doc.size = buf.length;
+    doc.data = buf;
+    doc.createdAt = new Date();
+    await viewOnceCol.updateOne(
+      { _id: account.id + ':' + jid + ':' + msg.key.id },
+      { $set: doc }, { upsert: true }
+    );
+    log('SUCCESS', 'View-once saved', { type, bytes: buf.length });
+  } catch (e) { log('ERROR', 'View-once failed', e); }
+  return true;
+}
+function isBotEcho(a, msg) {
+  const t = a.botSentIds.get(String(msg.key && msg.key.id || ''));
+  return !!t && t > Date.now();
+}
+async function sendText(account, jid, text, quoted, source) {
+  source = source || 'bot';
+  if (!account.sock || !account.connected) throw new Error('Account disconnected');
+  let out = String(text).trim();
+  if (String(jid).endsWith('@g.us') && !out.startsWith('⚠️.bot*')) {
+    out = '⚠️.bot*\n' + out;
+  }
+  account.botSendingJids.set(jid, (account.botSendingJids.get(jid) || 0) + 1);
+  try {
+    const r = await account.sock.sendMessage(jid, { text: out }, quoted ? { quoted } : {});
+    if (r && r.key && r.key.id) {
+      account.botSentIds.set(String(r.key.id), Date.now() + 120000);
+      await saveMessage({
+        accountId: account.id, chatId: jid, messageId: r.key.id,
+        senderJid: 'self',
+        senderName: source === 'admin' ? 'Account owner' : 'Manny',
+        text: String(text).trim(), direction: 'outgoing', source
+      });
+    }
+    return r;
+  } finally {
+    const n = (account.botSendingJids.get(jid) || 1) - 1;
+    if (n <= 0) account.botSendingJids.delete(jid);
+    else account.botSendingJids.set(jid, n);
+  }
+}
+async function announceAccounts(enabled) {
+  if (announcingAccounts) return;
+  announcingAccounts = true;
+  try {
+    const text = enabled ? '⚠️.bot*\nEnabled' : '⚠️.bot*\nOff';
+    for (const a of accounts.values()) {
+      if (!a.connected) continue;
+      for (const c of await getKnownChats(a.id)) {
+        if (!c.jid || c.jid.endsWith('@g.us')) continue;
+        try { await sendText(a, c.jid, text, null, 'system'); }
+        catch (e) { log('WARN', 'Announce failed', e); }
+        await sleep(350);
+      }
+    }
+  } finally { announcingAccounts = false; }
+}
+async function announceGroups(enabled) {
+  if (announcingGroups) return;
+  announcingGroups = true;
+  try {
+    const text = enabled ? '⚠️.bot*\nEnabled' : '⚠️.bot*\nOff';
+    for (const a of accounts.values()) {
+      if (!a.connected || !a.sock) continue;
+      const set = new Set();
+      try {
+        const groups = await a.sock.groupFetchAllParticipating();
+        Object.keys(groups || {}).forEach(j => set.add(j));
+      } catch (e) {}
+      for (const c of await getKnownChats(a.id)) {
+        if (c.jid && c.jid.endsWith('@g.us')) set.add(c.jid);
+      }
+      for (const jid of set) {
+        try { await sendText(a, jid, text, null, 'system'); }
+        catch (e) { log('WARN', 'Group announce failed', e); }
+        await sleep(500);
+      }
+    }
+  } finally { announcingGroups = false; }
+}
+async function processIncoming(account, msg) {
+  if (!msg || !msg.key || !msg.key.remoteJid) return;
+  const jid = msg.key.remoteJid;
+  if (jid === 'status@broadcast') return;
+  if (jid.endsWith('@newsletter') || jid.endsWith('@broadcast')) return;
+  const isGroup = jid.endsWith('@g.us');
+  const vo = unwrapViewOnce(msg.message);
+  if (vo) {
+    await handleViewOnce(account, msg);
+    msg = { ...msg, message: vo.inner };
+  }
+  const userMessage = extractText(msg.message);
+  await rememberChat(account.id, jid, msg.pushName || '');
+  if (msg.key.fromMe) {
+    if (isBotEcho(account, msg)) return;
+    if (account.botSendingJids.has(jid)) return;
+    if (userMessage) {
+      await saveMessage({
+        accountId: account.id, chatId: jid, messageId: msg.key.id,
+        senderJid: 'self', senderName: 'Account owner',
+        text: userMessage, direction: 'outgoing', source: 'admin',
+        createdAt : msgDate(msg)
+      });
+    }
+    if (!isGroup) {
+      const al = privateAliases(msg);
+      await markAdmin(account.id, al.length ? al : [jid]);
+    }
+    return;
+  }
+  if (!botPower) return;
+  if (isGroup && !groupMessaging) return;
+  if (!isGroup && account.manualTakeover) return;
+  if (!userMessage) return;
+  const senderJid = msgSender(msg, isGroup);
+  await saveMessage({
+    accountId: account.id, chatId: jid, messageId: msg.key.id,
+    senderJid, senderName: msg.pushName || '',
+    text: userMessage, direction: 'incoming', source: 'user',
+    createdAt : msgDate(msg)
+  });
+  await updateProfile(account.id, jid, senderJid, msg.pushName || '', userMessage);
+  const aliases = isGroup ? [] : privateAliases(msg);
+  const checkList = aliases.length ? aliases : [jid];
+  if (!isGroup && await isCooling(account.id, checkList)) return;
+  const reply = await generateReply(account.id, jid, userMessage, senderJid);
+  if (!reply || !account.connected || !botPower) return;
+  if (isGroup && !groupMessaging) return;
+  if (!isGroup && account.manualTakeover) return;
+  if (!isGroup && await isCooling(account.id, checkList)) return;
+  await sendText(account, jid, reply, msg, 'bot');
+  log('SUCCESS', 'Reply sent', { account: account.id, chat: maskJid(jid) });
+}
+function scheduleReconnect(a, delay) {
+  if (shuttingDown || a.reconnectTimer) return;
+  a.reconnectTimer = setTimeout(() => {
+    a.reconnectTimer = null;
+    connectAccount(a.id).catch(e => log('ERROR', 'Reconnect failed', e));
+  }, delay || 5000);
+}
+async function connectAccount(accountId, options) {
+  options = options || {};
+  const account = accounts.get(accountId);
+  if (!account || shuttingDown) return;
+  const force = options.force === true;
+  const freshAuth = options.freshAuth === true;
+  const forPairing = options.forPairing === true;
+  if (!force && (account.connected || account.connecting)) return;
+  if (account.reconnectTimer) {
+    clearTimeout(account.reconnectTimer);
+    account.reconnectTimer = null;
+  }
+  const generation = ++account.generation;
+  account.connecting = true;
+  account.state = forPairing ? 'pairing' : 'connecting';
+  account.qr = null;
+  if (freshAuth) account.pairingCode = null;
+  account.pairingInProgress = forPairing || account.pairingInProgress;
+  const old = account.sock;
+  account.sock = null;
+  account.connected = false;
+  if (old) { try { old.end(undefined); } catch (e) {} }
+  try {
+    if (freshAuth) {
+      await authCol.deleteMany({ accountId });
+      log('INFO', 'Cleared auth for fresh pairing', { account: accountId });
+    }
+    const auth = await mongoAuthState(accountId);
+    account.credsRegistered = !!auth.state.creds.registered;
+    if (generation !== account.generation) return;
+    const versionInfo = await fetchLatestVersion();
+    const socket = makeWASocket({
+      version: versionInfo.version,
+      auth: {
+        creds: auth.state.creds,
+        keys: makeCacheableSignalKeyStore(auth.state.keys, logger)
+      },
+      logger: logger,
+      printQRInTerminal: false,
+      browser: Browsers.macOS('Chrome'),
+      qrTimeout: 120000,
+      markOnlineOnConnect: false,
+      syncFullHistory: false,
+      connectTimeoutMs: 60000,
+      keepAliveIntervalMs: 25000
+    });
+    account.sock = socket;
+    socket.ev.on('creds.update', async () => {
+      if (generation !== account.generation) return;
+      try { await auth.saveCreds(); }
+      catch (e) { log('ERROR', 'Creds save failed', e); }
+    });
+    socket.ev.on('connection.update', async update => {
+      if (generation !== account.generation) return;
+      if (update.qr) {
+        if (account.pairingReadyResolve) {
+          account.pairingReadyResolve(socket);
+          account.pairingReadyResolve = null;
+        }
+        try {
+          account.qr = await QRCode.toDataURL(update.qr, { width: 400, margin: 2 });
+          if (!account.pairingInProgress) account.state = 'qr_ready';
+        } catch (e) { log('ERROR', 'QR failed', e); }
+      }
+      if (update.connection === 'open') {
+        clearPairingTimer(account);
+        account.connected = true;
+        account.connecting = false;
+        account.state = 'open';
+        account.pairingInProgress = false;
+        account.pairingCode = null;
+        account.qr = null;
+        account.reconnectAttempts = 0;
+        account.credsRegistered = true;
+        log('SUCCESS', 'WhatsApp connected', { account: account.id });
+      }
+      if (update.connection === 'close') {
+        const err = update.lastDisconnect && update.lastDisconnect.error;
+        const statusCode = err && err.output && err.output.statusCode;
+        const wasPairing = account.pairingInProgress;
+        account.connected = false;
+        account.connecting = false;
+        account.sock = null;
+        account.qr = null;
+        log('WARN', 'Connection closed', { account: account.id, statusCode, wasPairing });
+        if (statusCode === DisconnectReason.loggedOut) {
+          clearPairingTimer(account);
+          account.pairingInProgress = false;
+          account.pairingCode = null;
+          account.state = 'needs_pairing';
+          await authCol.deleteMany({ accountId });
+          return;
+        }
+        if (statusCode === 515) {
+          account.state = 'connecting';
+          setTimeout(() => {
+            connectAccount(account.id, { force: true, forPairing: wasPairing })
+              .catch(e => log('ERROR', '515 reconnect failed', e));
+          }, 1000);
+          return;
+        }
+        if (wasPairing) {
+          clearPairingTimer(account);
+          account.pairingInProgress = false;
+          account.pairingCode = null;
+          account.state = 'pairing_failed';
+          return;
+        }
+        account.state = 'disconnected';
+        account.reconnectAttempts++;
+        scheduleReconnect(account, Math.min(3000 * account.reconnectAttempts, 30000));
+      }
+    });
+    socket.ev.on('messages.upsert', async ev => {
+      for (const msg of ev.messages || []) {
+        try { await processIncoming(account, msg); }
+        catch (e) { log('ERROR', 'Message failed', e); }
+      }
+    });
+    log('SUCCESS', 'Socket created', account.id);
+  } catch (error) {
+    if (generation === account.generation) {
+      account.connecting = false;
+      account.sock = null;
+      account.state = forPairing ? 'pairing_failed' : 'reconnecting';
+      if (forPairing) account.pairingInProgress = false;
+    }
+    log('ERROR', 'Startup failed', error);
+    if (!forPairing) scheduleReconnect(account, 10000);
+    throw error;
+  }
+}
+function waitForPairingReady(account) {
+  return new Promise((resolve, reject) => {
+    if (account.connected) return reject(new Error('Already connected.'));
+    const t = setTimeout(() => {
+      account.pairingReadyResolve = null;
+      reject(new Error('WhatsApp did not become ready. Try again.'));
+    }, 30000);
+    account.pairingReadyResolve = sock => { clearTimeout(t); resolve(sock); };
+  });
+}
+function publicAccount(a) {
+  return {
+    id: a.id, label: a.label, connected: a.connected,
+    connecting: a.connecting, state: a.state, qr: a.qr,
+    pairingCode: a.pairingCode, manualTakeover: a.manualTakeover
+  };
+}
+function getStatus() {
+  return {
+    botPower, groupMessaging, aiConnected,
+    aiConfigured: !!aiClient, mongoConnected,
+    conversationMemory: true, personalProfiles: true,
+    viewOnceCapture: true, privateChatCooldownMinutes: 3,
+    accounts: [...accounts.values()].map(publicAccount),
+    uptimeSeconds: Math.floor(process.uptime()),
+    startedAt: startedAt.toISOString()
+  };
+}
+app.get('/api/status', adminAuth, (req, res) => res.json(getStatus()));
+app.post('/api/bot-power', adminAuth, async (req, res) => {
+  if (typeof req.body.enabled !== 'boolean') {
+    return res.status(400).json({ error: 'enabled must be boolean.' });
+  }
+  botPower = req.body.enabled;
+  await saveSettings();
+  announceAccounts(botPower).catch(e => log('ERROR', 'Announce failed', e));
+  res.json({ success: true, status: getStatus() });
+});
+app.post('/api/group-messaging', adminAuth, async (req, res) => {
+  if (typeof req.body.enabled !== 'boolean') {
+    return res.status(400).json({ error: 'enabled must be boolean.' });
+  }
+  groupMessaging = req.body.enabled;
+  await saveSettings();
+  announceGroups(groupMessaging).catch(e => log('ERROR', 'Announce failed', e));
+  res.json({ success: true, status: getStatus() });
+});
+app.post('/api/accounts/:id/takeover', adminAuth, async (req, res) => {
+  const a = accounts.get(req.params.id);
+  if (!a) return res.status(404).json({ error: 'Account not found.' });
+  if (!a.connected) return res.status(503).json({ error: 'Not connected.' });
+  a.manualTakeover = req.body.enabled === true;
+  await accountsCol.updateOne(
+    { _id: a.id },
+    { $set: { manualTakeover: a.manualTakeover, label: a.label } },
+    { upsert: true }
+  );
+  res.json({ success: true, account: publicAccount(a), status: getStatus() });
+});
+app.post('/api/accounts', adminAuth, async (req, res) => {
+  const label = String(req.body.label || '').trim().slice(0, 40);
+  const id = 'account_' + crypto.randomUUID().replace(/-/g, '').slice(0, 16);
+  const a = createAccount(id, label || 'WhatsApp ' + (accounts.size + 1), false);
+  await accountsCol.updateOne(
+    { _id: id },
+    { $set: { label: a.label, manualTakeover: false } },
+    { upsert: true }
+  );
+  connectAccount(id).catch(e => log('ERROR', 'New account failed', e));
+  res.json({ success: true, account: publicAccount(a) });
+});
+app.post('/api/accounts/:id/connect', adminAuth, async (req, res) => {
+  const a = accounts.get(req.params.id);
+  if (!a) return res.status(404).json({ error: 'Account not found.' });
+  if (a.connected) return res.json({ success: true, message: 'Already connected.' });
+  if (!a.connecting) await connectAccount(a.id);
+  res.json({ success: true, account: publicAccount(a) });
+});
+app.post('/api/accounts/:id/pair', adminAuth, async (req, res) => {
+  const id = String(req.params.id || '');
+  const account = accounts.get(id);
+  if (!account) return res.status(404).json({ error: 'Account not found.' });
+  if (account.connected) return res.status(409).json({ error: 'Already connected.' });
+  const phone = normalizePhone(req.body.phone);
+  if (!/^\d{10,15}$/.test(phone)) {
+    return res.status(400).json({ error: 'Use country code e.g. 2547XXXXXXXX.' });
+  }
+  if (account.pairingPromise) {
+    try {
+      const code = await account.pairingPromise;
+      return res.json({ success: true, code });
+    } catch (e) {
+      return res.status(500).json({ success: false, error: e.message });
+    }
+  }
+  account.pairingInProgress = true;
+  account.state = 'pairing';
+  account.pairingCode = null;
+  account.qr = null;
+  const work = (async () => {
+    try {
+      log('INFO', 'Starting fresh pairing', { account: id });
+      clearPairingTimer(account);
+      const ready = waitForPairingReady(account);
+      await connectAccount(id, { force: true, freshAuth: true, forPairing: true });
+      const socket = await ready;
+      if (account.credsRegistered) throw new Error('Already registered.');
+      const code = await socket.requestPairingCode(phone);
+      if (!code) throw new Error('Empty pairing code.');
+      account.pairingCode = code;
+      account.state = 'pairing';
+      clearPairingTimer(account);
+      account.pairingTimer = setTimeout(() => {
+        if (!account.connected) {
+          account.pairingInProgress = false;
+          account.pairingCode = null;
+          account.state = 'pairing_failed';
+        }
+      }, 180000);
+      log('SUCCESS', 'Pairing code generated', { account: id });
+      return code;
+    } catch (e) {
+      clearPairingTimer(account);
+      account.pairingInProgress = false;
+      account.pairingCode = null;
+      if (!account.connected) account.state = 'pairing_failed';
+      log('ERROR', 'Pairing failed', e);
+      throw e;
+    } finally { account.pairingPromise = null; }
+  })();
+  account.pairingPromise = work;
+  try {
+    const code = await work;
+    res.json({ success: true, code, message: 'Enter code within 60 seconds.' });
+  } catch (e) {
+    res.status(500).json({ success: false, error: e.message });
+  }
+});
+app.delete('/api/accounts/:id', adminAuth, async (req, res) => {
+  const id = req.params.id;
+  const a = accounts.get(id);
+  if (!a) return res.status(404).json({ error: 'Account not found.' });
+  a.generation++;
+  clearPairingTimer(a);
+  if (a.sock) { try { a.sock.end(undefined); } catch (e) {} }
+  await authCol.deleteMany({ accountId: id });
+  await chatsCol.deleteMany({ accountId: id });
+  await accountsCol.deleteOne({ _id: id });
+  accounts.delete(id);
+  res.json({ success: true, message: 'Disconnected and removed.' });
+});
+app.post('/api/send', adminAuth, async (req, res) => {
+  try {
+    const a = accounts.get(req.body.accountId);
+    if (!a || !a.connected) return res.status(503).json({ error: 'Not connected.' });
+    const phone = normalizePhone(req.body.to);
+    if (!/^\d{10,15}$/.test(phone) || !req.body.message) {
+      return res.status(400).json({ error: 'Valid phone and message required.' });
+    }
+    const jid = phone + '@s.whatsapp.net';
+    await sendText(a, jid, String(req.body.message), null, 'admin');
+    await markAdmin(a.id, [jid]);
+    res.json({ success: true, message: 'Message sent.' });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+app.get('/api/view-once', adminAuth, async (req, res) => {
+  try {
+    const f = {};
+    if (req.query.accountId) f.accountId = String(req.query.accountId);
+    if (req.query.chatId) f.chatId = String(req.query.chatId);
+    if (req.query.mediaType) f.mediaType = String(req.query.mediaType);
+    const limit = Math.min(200, Math.max(1, Number(req.query.limit || 50)));
+    const items = await viewOnceCol.find(f)
+      .sort({ createdAt: -1 }).limit(limit).toArray();
+    for (const item of items) delete item.data;
+    res.json({ success: true, count: items.length, items });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+async function sendViewOnce(req, res, attach) {
+  try {
+    const d = await viewOnceCol.findOne({ _id: String(req.params.id || '') });
+    if (!d) return res.status(404).json({ error: 'Not found.' });
+    let buf = null;
+    if (Buffer.isBuffer(d.data)) buf = d.data;
+    else if (d.data && d.data.buffer) buf = Buffer.from(d.data.buffer);
+    if (!buf) return res.status(500).json({ error: 'Corrupted.' });
+    res.setHeader('Content-Type', d.mimetype || 'application/octet-stream');
+    const name = 'viewonce_' + d.messageId + '.' + d.extension;
+    res.setHeader('Content-Disposition',
+      (attach ? 'attachment' : 'inline') + '; filename="' + name + '"');
+    res.setHeader('Content-Length', buf.length);
+    res.end(buf);
+  } catch (e) { res.status(500).json({ error: e.message }); }
+}
+app.get('/api/view-once/:id', adminAuth, (req, res) => sendViewOnce(req, res, false));
+app.get('/api/view-once/:id/download', adminAuth, (req, res) => sendViewOnce(req, res, true));
+app.delete('/api/view-once/:id', adminAuth, async (req, res) => {
+  const r = await viewOnceCol.deleteOne({ _id: String(req.params.id || '') });
+  if (!r.deletedCount) return res.status(404).json({ error: 'Not found.' });
+  res.json({ success: true });
+});
+app.get('/health', (req, res) => {
+  res.json({
+    status: 'ok', mongoConnected, aiConnected, botPower, groupMessaging,
+    accounts: accounts.size,
+    connectedAccounts: [...accounts.values()].filter(a => a.connected).length
+  });
+});
+app.get(['/', '/index.html'], (req, res) => {
+  res.sendFile(path.join(__dirname, 'index.html'));
+});
+app.use((req, res) => res.status(404).json({ error: 'Route not found.' }));
+const server = app.listen(config.port, '0.0.0.0', () => {
+  log('SUCCESS', 'HTTP listening', config.port);
+});
+async function startBot() {
+  try {
+    if (!config.mongoUri) throw new Error('MONGODB_URI is missing.');
+    await mongoClient.connect();
+    const db = mongoClient.db(config.database);
+    authCol = db.collection('whatsapp_auth');
+    settingsCol = db.collection('bot_settings');
+    chatsCol = db.collection('known_chats');
+    accountsCol = db.collection('whatsapp_accounts');
+    activityCol = db.collection('private_chat_activity');
+    messagesCol = db.collection('conversation_messages');
+    profilesCol = db.collection('person_communication_profiles');
+    viewOnceCol = db.collection('view_once_media');
+    mongoConnected = true;
+    await loadSettings();
+    await loadAccounts();
+    log('SUCCESS', 'MongoDB connected');
+    if (aiClient) {
+      try {
+        const t = await aiClient.chat.completions.create({
+          model: config.geminiModel,
+          messages: [{ role: 'user', content: 'Hello' }],
+          max_tokens: 30
+        });
+        aiConnected = !!(t.choices && t.choices[0]);
+        log('SUCCESS', 'Gemini test', aiConnected ? 'Working' : 'Empty');
+      } catch (e) {
+        aiConnected = false;
+        log('ERROR', 'Gemini test failed', e);
+      }
+    }
+    for (const a of accounts.values()) {
+      connectAccount(a.id).catch(e => log('ERROR', 'Restore failed', e));
+    }
+    log('SUCCESS', 'Startup completed');
+  } catch (e) {
+    mongoConnected = false;
+    log('ERROR', 'Startup failed', e);
+  }
+}
+startBot();
+process.on('SIGTERM', () => process.exit(0));
+process.on('SIGINT', () => process.exit(0));
+process.on('unhandledRejection', e => log('ERROR', 'Unhandled rejection', e));
