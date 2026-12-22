@@ -182,7 +182,7 @@ function sleep(ms) {
 function normalizePhoneNumber(input) {
   let phone = String(input || '').replace(/\D/g, '');
 
-  // Convert local Kenyan format 07XXXXXXXX / 01XXXXXXXX to 2547XXXXXXXX / 2541XXXXXXXX
+  // Convert local format starting with 0 (e.g., 0116238749 -> 254116238749)
   if (/^0\d{9}$/.test(phone)) {
     phone = '254' + phone.slice(1);
   }
@@ -275,7 +275,6 @@ async function mongoAuthState(accountId) {
   const stored = await readAuth(accountId, 'creds');
   const creds = stored || initAuthCreds();
 
-  // Persist fresh credentials immediately so pairing keys never get lost
   if (!stored) {
     await saveAuth(accountId, 'creds', creds);
   }
@@ -340,10 +339,9 @@ function createAccountRecord(id, label, manualTakeover = false) {
     qr: null,
     pairingCode: null,
     pairingInProgress: false,
-    pairingReady: false,
-    pairingReadyResolvers: [],
-    pairingTimeout: null,
-    saveCreds: null,
+    pairingPromise: null,
+    pairingCodeAt: 0,
+    pairingTimer: null,
     manualTakeover: manualTakeover === true,
     reconnectTimer: null,
     reconnectAttempts: 0,
@@ -356,22 +354,10 @@ function createAccountRecord(id, label, manualTakeover = false) {
   return account;
 }
 
-function markPairingReady(account) {
-  if (account.pairingReady) return;
-  account.pairingReady = true;
-
-  const resolvers = account.pairingReadyResolvers || [];
-  account.pairingReadyResolvers = [];
-
-  for (const resolve of resolvers) {
-    try { resolve(); } catch {}
-  }
-}
-
-function clearPairingTimeout(account) {
-  if (account.pairingTimeout) {
-    clearTimeout(account.pairingTimeout);
-    account.pairingTimeout = null;
+function clearPairingTimer(account) {
+  if (account.pairingTimer) {
+    clearTimeout(account.pairingTimer);
+    account.pairingTimer = null;
   }
 }
 
@@ -391,6 +377,16 @@ async function saveAccountRecord(account) {
 }
 
 async function loadAccounts() {
+  // Clean up legacy broken accounts from earlier deployments, keep 'main'
+  const existing = await accountsCollection.find({}).toArray();
+
+  for (const item of existing) {
+    if (item._id !== 'main' && String(item._id).startsWith('account_')) {
+      await authCollection.deleteMany({ accountId: item._id });
+      await accountsCollection.deleteOne({ _id: item._id });
+    }
+  }
+
   let all = await accountsCollection.find({}).toArray();
 
   if (!all.some(item => item._id === 'main')) {
@@ -1351,7 +1347,7 @@ function scheduleReconnect(account, delay = 5000) {
 }
 
 // =====================================================
-// CONNECT ACCOUNT — FIXED PAIRING HANDSHAKE
+// CONNECT ACCOUNT (EXACT WORKING DESIGN)
 // =====================================================
 
 async function connectAccount(accountId, options = {}) {
@@ -1370,7 +1366,7 @@ async function connectAccount(accountId, options = {}) {
     account.reconnectTimer = null;
   }
 
-  clearPairingTimeout(account);
+  clearPairingTimer(account);
 
   const generation = ++account.generation;
 
@@ -1379,9 +1375,6 @@ async function connectAccount(accountId, options = {}) {
   account.qr = null;
   account.pairingCode = null;
   account.pairingInProgress = forPairing;
-  account.pairingReady = false;
-  account.pairingReadyResolvers = [];
-  account.saveCreds = null;
 
   const oldSocket = account.sock;
   account.sock = null;
@@ -1396,30 +1389,33 @@ async function connectAccount(accountId, options = {}) {
   try {
     if (freshAuth && authCollection) {
       await authCollection.deleteMany({ accountId });
-      log('INFO', 'Cleared old auth for fresh pairing', { account: accountId });
+      log('INFO', 'Cleared old auth for fresh pairing', {
+        account: accountId
+      });
     }
 
     const { state, saveCreds } = await mongoAuthState(accountId);
-    account.saveCreds = saveCreds;
 
     if (generation !== account.generation || shuttingDown) return;
 
-    const socketOptions = {
+    const socket = makeWASocket({
       auth: state,
       logger,
+
       printQRInTerminal: false,
 
-      // Restored working browser config from your original code
       browser: ['Ubuntu', 'Chrome', '20.0.04'],
 
       markOnlineOnConnect: true,
+
       syncFullHistory: false,
+
       connectTimeoutMs: 60000,
       defaultQueryTimeoutMs: 60000,
-      keepAliveIntervalMs: 15000
-    };
 
-    const socket = makeWASocket(socketOptions);
+      keepAliveIntervalMs: 25000
+    });
+
     account.sock = socket;
 
     socket.ev.on('creds.update', async () => {
@@ -1438,39 +1434,35 @@ async function connectAccount(accountId, options = {}) {
       const { connection, lastDisconnect, qr } = update;
 
       if (qr) {
-        if (account.pairingInProgress) {
-          // This event means CB:pair-device handshake is complete.
-          // Now it is safe to request the pairing code.
-          markPairingReady(account);
-        } else {
-          try {
-            account.qr = await QRCode.toDataURL(qr, {
-              width: 400,
-              margin: 2
-            });
+        try {
+          account.qr = await QRCode.toDataURL(qr, {
+            width: 400,
+            margin: 2
+          });
+
+          if (!account.pairingInProgress) {
             account.state = 'qr_ready';
-          } catch (error) {
-            log('ERROR', 'QR generation failed', error);
           }
+        } catch (error) {
+          log('ERROR', 'QR generation failed', error);
         }
       }
 
       if (connection === 'open') {
-        clearPairingTimeout(account);
+        clearPairingTimer(account);
 
         account.connected = true;
         account.connecting = false;
         account.state = 'open';
         account.pairingInProgress = false;
-        account.pairingReady = true;
-        account.qr = null;
         account.pairingCode = null;
+        account.pairingCodeAt = 0;
+        account.qr = null;
         account.reconnectAttempts = 0;
 
-        markPairingReady(account);
-
         log('SUCCESS', 'WhatsApp account connected', {
-          account: account.id
+          account: account.id,
+          manualTakeover: account.manualTakeover
         });
       }
 
@@ -1480,14 +1472,15 @@ async function connectAccount(accountId, options = {}) {
         account.connected = false;
         account.connecting = false;
         account.state = wasPairing ? 'pairing_failed' : 'disconnected';
-        account.qr = null;
         account.sock = null;
-        account.pairingInProgress = false;
-        account.pairingReady = false;
-        account.pairingCode = null;
+        account.qr = null;
 
-        clearPairingTimeout(account);
-        markPairingReady(account);
+        if (wasPairing) {
+          clearPairingTimer(account);
+          account.pairingInProgress = false;
+          account.pairingCode = null;
+          account.pairingCodeAt = 0;
+        }
 
         const statusCode =
           lastDisconnect?.error?.output?.statusCode;
@@ -1504,16 +1497,16 @@ async function connectAccount(accountId, options = {}) {
           return;
         }
 
-        if (wasPairing) {
-          // Do not auto-reconnect with new keys while a pairing code may be in flight.
-          return;
-        }
+        if (wasPairing) return;
 
         account.reconnectAttempts++;
-        scheduleReconnect(
-          account,
-          Math.min(3000 * account.reconnectAttempts, 30000)
+
+        const delay = Math.min(
+          3000 * account.reconnectAttempts,
+          30000
         );
+
+        scheduleReconnect(account, delay);
       }
     });
 
@@ -1537,9 +1530,8 @@ async function connectAccount(accountId, options = {}) {
     if (generation === account.generation) {
       account.connecting = false;
       account.sock = null;
-      account.state = 'disconnected';
+      account.state = 'reconnecting';
       account.pairingInProgress = false;
-      account.pairingReady = false;
     }
 
     log('ERROR', 'Account startup failed', {
@@ -1554,71 +1546,33 @@ async function connectAccount(accountId, options = {}) {
 }
 
 // =====================================================
-// WAIT FOR PAIRING READY (WAITS FOR `qr` / PAIR-DEVICE)
+// WAIT FOR SOCKET BEFORE PAIRING (ORIGINAL WORKING LOGIC)
 // =====================================================
 
-async function waitForPairingReady(account, timeout = 30000) {
-  if (shuttingDown) throw new Error('Server is shutting down.');
-  if (account.connected) throw new Error('Account is already connected.');
-  if (account.pairingReady && account.sock) return account.sock;
+async function waitForAccountSocket(account, timeout = 20000) {
+  const started = Date.now();
 
-  await new Promise((resolve, reject) => {
-    let settled = false;
-    let pollTimer = null;
+  while (Date.now() - started < timeout) {
+    if (account.connected) {
+      throw new Error('Account is already connected.');
+    }
 
-    const finish = error => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timeoutTimer);
-      if (pollTimer) clearInterval(pollTimer);
+    if (account.sock) {
+      await sleep(1500);
 
-      if (error) reject(error);
-      else resolve();
-    };
+      if (account.sock) return account.sock;
+    }
 
-    const check = () => {
-      if (settled) return;
+    if (!account.connecting && !account.reconnectTimer) {
+      await connectAccount(account.id, { forPairing: true });
+    }
 
-      if (account.connected) {
-        finish(new Error('Account is already connected.'));
-        return;
-      }
-
-      if (account.pairingReady && account.sock) {
-        finish();
-        return;
-      }
-
-      if (
-        !account.sock ||
-        account.state === 'disconnected' ||
-        account.state === 'pairing_failed'
-      ) {
-        finish(
-          new Error('WhatsApp pairing session ended. Please request a new code.')
-        );
-      }
-    };
-
-    const timeoutTimer = setTimeout(() => {
-      finish(
-        new Error('WhatsApp pairing session failed. Please try again.')
-      );
-    }, timeout);
-
-    account.pairingReadyResolvers.push(check);
-    pollTimer = setInterval(check, 300);
-    check();
-  });
-
-  // Give WhatsApp a short moment after pair-device before companion_hello
-  await sleep(400);
-
-  if (!account.sock || account.connected) {
-    throw new Error('WhatsApp connection changed. Please try again.');
+    await sleep(300);
   }
 
-  return account.sock;
+  throw new Error(
+    'WhatsApp connection is taking too long. Please try again.'
+  );
 }
 
 // =====================================================
@@ -1637,13 +1591,13 @@ async function disconnectAccount(accountId) {
     account.reconnectTimer = null;
   }
 
-  clearPairingTimeout(account);
+  clearPairingTimer(account);
 
   account.connected = false;
   account.connecting = false;
   account.state = 'disconnected';
   account.pairingInProgress = false;
-  account.pairingReady = false;
+  account.pairingCode = null;
 
   const socket = account.sock;
   account.sock = null;
@@ -1651,7 +1605,9 @@ async function disconnectAccount(accountId) {
   if (socket) {
     try {
       socket.end(undefined);
-    } catch {}
+    } catch (error) {
+      log('WARN', 'Socket close warning', error);
+    }
   }
 
   await authCollection.deleteMany({ accountId });
@@ -1661,11 +1617,13 @@ async function disconnectAccount(accountId) {
 
   accounts.delete(accountId);
 
+  log('SUCCESS', 'Account disconnected and removed', accountId);
+
   return true;
 }
 
 // =====================================================
-// PUBLIC STATUS
+// ACCOUNT STATUS
 // =====================================================
 
 function publicAccount(account) {
@@ -1688,11 +1646,15 @@ function getDashboardStatus() {
     aiConnected,
     aiConfigured: !!aiClient,
     mongoConnected,
+
     conversationMemory: true,
     personalProfiles: true,
     viewOnceCapture: true,
+
     privateChatCooldownMinutes: 3,
+
     accounts: [...accounts.values()].map(publicAccount),
+
     uptimeSeconds: Math.floor(process.uptime()),
     startedAt: startedAt.toISOString()
   };
@@ -1729,11 +1691,14 @@ app.post('/api/bot-power', adminAuth, async (req, res) => {
     }
 
     botPower = enabled;
+
     await saveSettings();
 
-    announceAllAccounts(enabled).catch(error =>
-      log('ERROR', 'Private announcement failed', error)
-    );
+    log('SUCCESS', 'Bot power changed', { enabled });
+
+    announceAllAccounts(enabled).catch(error => {
+      log('ERROR', 'Private announcement process failed', error);
+    });
 
     res.json({
       success: true,
@@ -1742,7 +1707,10 @@ app.post('/api/bot-power', adminAuth, async (req, res) => {
     });
   } catch (error) {
     log('ERROR', 'Bot power update failed', error);
-    res.status(500).json({ error: error.message });
+
+    res.status(500).json({
+      error: error.message
+    });
   }
 });
 
@@ -1760,20 +1728,27 @@ app.post('/api/group-messaging', adminAuth, async (req, res) => {
       });
     }
 
-    if (groupMessaging === enabled) {
+    const wasEnabled = groupMessaging;
+
+    if (wasEnabled === enabled) {
       return res.json({
         success: true,
-        message: 'Group messaging already has this setting.',
+        message: enabled
+          ? 'Group messaging is already enabled.'
+          : 'Group messaging is already disabled.',
         status: getDashboardStatus()
       });
     }
 
     groupMessaging = enabled;
+
     await saveSettings();
 
-    announceAllGroups(enabled).catch(error =>
-      log('ERROR', 'Group announcement failed', error)
-    );
+    log('SUCCESS', 'Group messaging changed', { enabled });
+
+    announceAllGroups(enabled).catch(error => {
+      log('ERROR', 'Group announcement failed', error);
+    });
 
     res.json({
       success: true,
@@ -1784,7 +1759,10 @@ app.post('/api/group-messaging', adminAuth, async (req, res) => {
     });
   } catch (error) {
     log('ERROR', 'Group messaging update failed', error);
-    res.status(500).json({ error: error.message });
+
+    res.status(500).json({
+      error: error.message
+    });
   }
 });
 
@@ -1792,57 +1770,72 @@ app.post('/api/group-messaging', adminAuth, async (req, res) => {
 // API: MANUAL TAKEOVER
 // =====================================================
 
-app.post(
-  '/api/accounts/:id/takeover',
-  adminAuth,
-  async (req, res) => {
-    try {
-      const id = String(req.params.id || '');
+app.post('/api/accounts/:id/takeover', adminAuth, async (req, res) => {
+  try {
+    const id = String(req.params.id || '');
 
-      if (!validAccountId(id)) {
-        return res.status(400).json({ error: 'Invalid account ID.' });
-      }
-
-      const account = accounts.get(id);
-
-      if (!account) {
-        return res.status(404).json({ error: 'Account not found.' });
-      }
-
-      if (!account.connected) {
-        return res.status(503).json({
-          error: 'Selected WhatsApp account is not connected.'
-        });
-      }
-
-      const enabled = req.body?.enabled;
-
-      if (typeof enabled !== 'boolean') {
-        return res.status(400).json({
-          error: 'enabled must be true or false.'
-        });
-      }
-
-      account.manualTakeover = enabled;
-      await saveAccountRecord(account);
-
-      res.json({
-        success: true,
-        message: enabled
-          ? `Manual takeover ON for ${account.label}.`
-          : `Manual takeover OFF for ${account.label}.`,
-        account: publicAccount(account),
-        status: getDashboardStatus()
+    if (!validAccountId(id)) {
+      return res.status(400).json({
+        error: 'Invalid account ID.'
       });
-    } catch (error) {
-      log('ERROR', 'Manual takeover update failed', error);
-      res.status(500).json({ error: error.message });
     }
+
+    const account = accounts.get(id);
+
+    if (!account) {
+      return res.status(404).json({
+        error: 'Account not found.'
+      });
+    }
+
+    if (!account.connected) {
+      return res.status(503).json({
+        error: 'Selected WhatsApp account is not connected.'
+      });
+    }
+
+    const enabled = req.body?.enabled;
+
+    if (typeof enabled !== 'boolean') {
+      return res.status(400).json({
+        error: 'enabled must be true or false.'
+      });
+    }
+
+    await accountsCollection.updateOne(
+      { _id: account.id },
+      {
+        $set: {
+          manualTakeover: enabled,
+          label: account.label,
+          updatedAt: new Date()
+        }
+      },
+      { upsert: true }
+    );
+
+    account.manualTakeover = enabled;
+
+    return res.json({
+      success: true,
+      message: enabled
+        ? `Manual takeover ON for ${account.label}.`
+        : `Manual takeover OFF for ${account.label}.`,
+      account: publicAccount(account),
+      status: getDashboardStatus()
+    });
+  } catch (error) {
+    log('ERROR', 'Manual takeover update failed', error);
+
+    return res.status(500).json({
+      error: 'Could not save Manual Takeover setting.',
+      details: error.message
+    });
   }
-);
+});
 
 // =====================================================
-// API: CREATE ACCOUNT
+// API: LINK NEW ACCOUNT
 // =====================================================
 
 app.post('/api/accounts', adminAuth, async (req, res) => {
@@ -1874,108 +1867,126 @@ app.post('/api/accounts', adminAuth, async (req, res) => {
     });
   } catch (error) {
     log('ERROR', 'Account creation failed', error);
-    res.status(500).json({ error: error.message });
+
+    res.status(500).json({
+      error: error.message
+    });
   }
 });
 
 // =====================================================
-// API: RECONNECT ACCOUNT — PRESERVE AUTH
+// API: RECONNECT ACCOUNT
 // =====================================================
 
-app.post(
-  '/api/accounts/:id/connect',
-  adminAuth,
-  async (req, res) => {
-    try {
-      const id = String(req.params.id || '');
-      const account = accounts.get(id);
-
-      if (!account) {
-        return res.status(404).json({ error: 'Account not found.' });
-      }
-
-      if (account.connected) {
-        return res.json({
-          success: true,
-          message: 'Account is already connected.',
-          account: publicAccount(account)
-        });
-      }
-
-      if (account.connecting || account.pairingInProgress) {
-        return res.json({
-          success: true,
-          message: 'Connection is already starting.',
-          account: publicAccount(account)
-        });
-      }
-
-      if (account.reconnectTimer) {
-        clearTimeout(account.reconnectTimer);
-        account.reconnectTimer = null;
-      }
-
-      await connectAccount(id, {
-        force: true,
-        freshAuth: false
-      });
-
-      res.json({
-        success: true,
-        message: 'WhatsApp reconnection started.',
-        account: publicAccount(account)
-      });
-    } catch (error) {
-      log('ERROR', 'Account reconnect failed', error);
-      res.status(500).json({ error: error.message });
-    }
-  }
-);
-
-// =====================================================
-// API: PAIR ACCOUNT — FIXED HANDSHAKE + PHONE NORMALIZATION
-// =====================================================
-
-app.post(
-  '/api/accounts/:id/pair',
-  adminAuth,
-  async (req, res) => {
-    const id = String(req.params.id || '');
-    const account = accounts.get(id);
+app.post('/api/accounts/:id/connect', adminAuth, async (req, res) => {
+  try {
+    const account = accounts.get(req.params.id);
 
     if (!account) {
-      return res.status(404).json({ error: 'Account not found.' });
+      return res.status(404).json({
+        error: 'Account not found.'
+      });
     }
 
     if (account.connected) {
-      return res.status(409).json({
-        error: 'Account is already connected.'
+      return res.json({
+        success: true,
+        message: 'Account is already connected.'
       });
     }
 
-    if (account.pairingInProgress) {
-      // Clear any stuck pairing attempt instead of blocking forever
-      clearPairingTimeout(account);
-      account.pairingInProgress = false;
-      account.pairingReady = false;
+    if (account.reconnectTimer) {
+      clearTimeout(account.reconnectTimer);
+      account.reconnectTimer = null;
     }
 
-    const phone = normalizePhoneNumber(req.body?.phone);
+    if (!account.connecting) {
+      await connectAccount(account.id);
+    }
 
-    if (!/^\d{10,15}$/.test(phone)) {
-      return res.status(400).json({
-        error:
-          'Enter a valid phone number with country code, digits only (e.g., 2547XXXXXXXX).'
+    return res.json({
+      success: true,
+      message: 'WhatsApp connection started.',
+      account: publicAccount(account)
+    });
+  } catch (error) {
+    log('ERROR', 'Account reconnect failed', error);
+
+    return res.status(500).json({
+      error: error.message
+    });
+  }
+});
+
+// =====================================================
+// API: PAIR ACCOUNT (FIXED: NO QR WAIT, LOCKED, REUSES CODE)
+// =====================================================
+
+app.post('/api/accounts/:id/pair', adminAuth, async (req, res) => {
+  const id = String(req.params.id || '');
+  const account = accounts.get(id);
+
+  if (!account) {
+    return res.status(404).json({
+      error: 'Account not found.'
+    });
+  }
+
+  if (account.connected) {
+    return res.status(409).json({
+      error: 'Account is already connected.'
+    });
+  }
+
+  const phone = normalizePhoneNumber(req.body?.phone);
+
+  if (!/^\d{10,15}$/.test(phone)) {
+    return res.status(400).json({
+      error:
+        'Enter a valid phone number with country code, digits only (e.g. 2547XXXXXXXX).'
+    });
+  }
+
+  // If a valid code was already generated recently for this socket, reuse it
+  // so retries/clicks do not invalidate the active pairing session.
+  if (
+    account.pairingCode &&
+    account.pairingCodeAt &&
+    Date.now() - account.pairingCodeAt < 90000 &&
+    account.sock &&
+    !account.connected
+  ) {
+    return res.json({
+      success: true,
+      code: account.pairingCode,
+      message: 'Pairing code already active. Enter it in WhatsApp Linked Devices.'
+    });
+  }
+
+  // Prevent concurrent pair requests from creating multiple sockets
+  if (account.pairingPromise) {
+    try {
+      const code = await account.pairingPromise;
+      return res.json({
+        success: true,
+        code,
+        message: 'Pairing code generated. Enter it in WhatsApp Linked Devices.'
+      });
+    } catch (error) {
+      return res.status(500).json({
+        success: false,
+        error: error.message || 'Could not generate pairing code.'
       });
     }
+  }
 
-    account.pairingInProgress = true;
-    account.pairingReady = false;
-    account.pairingReadyResolvers = [];
-    account.pairingCode = null;
-    account.qr = null;
-    account.state = 'pairing';
+  account.pairingInProgress = true;
+  account.state = 'pairing';
+  account.pairingCode = null;
+  account.pairingCodeAt = 0;
+  account.qr = null;
 
+  const pairingWork = (async () => {
     try {
       log('INFO', 'Starting fresh pairing', {
         account: id,
@@ -1987,21 +1998,7 @@ app.post(
         account.reconnectTimer = null;
       }
 
-      clearPairingTimeout(account);
-
-      // Close existing socket & invalidate old generation
-      account.generation++;
-
-      const oldSocket = account.sock;
-      account.sock = null;
-      account.connected = false;
-      account.connecting = false;
-
-      if (oldSocket) {
-        try {
-          oldSocket.end(undefined);
-        } catch {}
-      }
+      clearPairingTimer(account);
 
       // Start fresh auth + socket for pairing
       await connectAccount(id, {
@@ -2010,10 +2007,10 @@ app.post(
         forPairing: true
       });
 
-      // IMPORTANT: wait for WhatsApp `qr` / pair-device handshake event
-      const socket = await waitForPairingReady(account, 30000);
+      // Wait briefly for socket (same as original working logic; do NOT wait for QR)
+      const socket = await waitForAccountSocket(account, 20000);
 
-      if (!socket || socket !== account.sock || account.connected) {
+      if (!socket || account.connected || !account.sock) {
         throw new Error(
           'WhatsApp connection changed before pairing code generation.'
         );
@@ -2032,99 +2029,105 @@ app.post(
       }
 
       account.pairingCode = code;
+      account.pairingCodeAt = Date.now();
       account.state = 'pairing';
 
-      // Persist latest creds right after code generation
-      if (account.saveCreds) {
-        try {
-          await account.saveCreds();
-        } catch (saveError) {
-          log('WARN', 'Could not save creds after pairing code', saveError);
-        }
-      }
-
-      // Safety timeout to avoid forever "pairingInProgress"
-      clearPairingTimeout(account);
-      account.pairingTimeout = setTimeout(() => {
+      // Keep pairing state alive for 3 minutes while user enters code
+      clearPairingTimer(account);
+      account.pairingTimer = setTimeout(() => {
         if (account.pairingInProgress && !account.connected) {
           account.pairingInProgress = false;
           account.pairingCode = null;
+          account.pairingCodeAt = 0;
           account.state = 'pairing_failed';
           log('WARN', 'Pairing code expired before linking', {
             account: id
           });
         }
-      }, 120000);
-      account.pairingTimeout.unref?.();
+      }, 180000);
+      account.pairingTimer.unref?.();
 
       log('SUCCESS', 'Pairing code generated', { account: id });
 
-      return res.json({
-        success: true,
-        code,
-        message:
-          'Enter this code quickly in WhatsApp > Linked Devices > Link with phone number.'
-      });
+      return code;
     } catch (error) {
-      log('ERROR', 'Pairing failed', {
-        account: id,
-        error: error.message
-      });
-
-      clearPairingTimeout(account);
+      clearPairingTimer(account);
       account.pairingInProgress = false;
-      account.pairingReady = false;
       account.pairingCode = null;
+      account.pairingCodeAt = 0;
 
       if (!account.connected) {
         account.state = 'pairing_failed';
       }
 
-      return res.status(500).json({
-        success: false,
-        error:
-          error.message ||
-          'Could not generate WhatsApp pairing code.'
+      log('ERROR', 'Pairing failed', {
+        account: id,
+        error: error.message
+      });
+
+      throw error;
+    } finally {
+      account.pairingPromise = null;
+    }
+  })();
+
+  account.pairingPromise = pairingWork;
+
+  try {
+    const code = await pairingWork;
+
+    return res.json({
+      success: true,
+      code,
+      message: 'Enter the code in WhatsApp Linked Devices.'
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      error:
+        error.message ||
+        'Could not generate WhatsApp pairing code.'
+    });
+  }
+});
+
+// =====================================================
+// API: DISCONNECT ACCOUNT
+// =====================================================
+
+app.delete('/api/accounts/:id', adminAuth, async (req, res) => {
+  try {
+    const id = req.params.id;
+
+    if (!validAccountId(id)) {
+      return res.status(400).json({
+        error: 'Invalid account ID.'
       });
     }
+
+    await disconnectAccount(id);
+
+    res.json({
+      success: true,
+      message: 'WhatsApp account disconnected and removed.'
+    });
+  } catch (error) {
+    log('ERROR', 'Account disconnection failed', error);
+
+    res.status(500).json({
+      error: error.message
+    });
   }
-);
+});
 
 // =====================================================
-// API: DELETE ACCOUNT
-// =====================================================
-
-app.delete(
-  '/api/accounts/:id',
-  adminAuth,
-  async (req, res) => {
-    try {
-      const id = String(req.params.id || '');
-
-      if (!validAccountId(id)) {
-        return res.status(400).json({ error: 'Invalid account ID.' });
-      }
-
-      await disconnectAccount(id);
-
-      res.json({
-        success: true,
-        message: 'WhatsApp account disconnected and removed.'
-      });
-    } catch (error) {
-      log('ERROR', 'Account deletion failed', error);
-      res.status(500).json({ error: error.message });
-    }
-  }
-);
-
-// =====================================================
-// API: SEND MANUAL PRIVATE MESSAGE
+// API: MANUAL PRIVATE MESSAGE
 // =====================================================
 
 app.post('/api/send', adminAuth, async (req, res) => {
   try {
     const { accountId, to, message } = req.body || {};
+
     const account = accounts.get(accountId);
 
     if (!account || !account.connected) {
@@ -2137,7 +2140,7 @@ app.post('/api/send', adminAuth, async (req, res) => {
 
     if (!/^\d{10,15}$/.test(phone) || !message) {
       return res.status(400).json({
-        error: 'Valid international phone number and message are required.'
+        error: 'Valid phone number and message are required.'
       });
     }
 
@@ -2152,46 +2155,46 @@ app.post('/api/send', adminAuth, async (req, res) => {
     });
   } catch (error) {
     log('ERROR', 'Manual message failed', error);
-    res.status(500).json({ error: error.message });
+
+    res.status(500).json({
+      error: error.message
+    });
   }
 });
 
 // =====================================================
-// API: CONVERSATION MEMORY
+// API: VIEW CONVERSATION MEMORY
 // =====================================================
 
-app.get(
-  '/api/memory/:accountId/:chatId',
-  adminAuth,
-  async (req, res) => {
-    try {
-      const limit = Math.min(
-        100,
-        Math.max(1, Number(req.query.limit || 30))
-      );
+app.get('/api/memory/:accountId/:chatId', adminAuth, async (req, res) => {
+  try {
+    const { accountId, chatId } = req.params;
 
-      const messages = await messagesCollection
-        .find({
-          accountId: req.params.accountId,
-          chatId: req.params.chatId
-        })
-        .sort({ createdAt: -1 })
-        .limit(limit)
-        .toArray();
+    const limit = Math.min(
+      100,
+      Math.max(1, Number(req.query.limit || 30))
+    );
 
-      res.json({
-        success: true,
-        totalReturned: messages.length,
-        messages: messages.reverse()
-      });
-    } catch (error) {
-      res.status(500).json({ error: error.message });
-    }
+    const messages = await messagesCollection
+      .find({ accountId, chatId })
+      .sort({ createdAt: -1 })
+      .limit(limit)
+      .toArray();
+
+    res.json({
+      success: true,
+      totalReturned: messages.length,
+      messages: messages.reverse()
+    });
+  } catch (error) {
+    res.status(500).json({
+      error: error.message
+    });
   }
-);
+});
 
 // =====================================================
-// API: COMMUNICATION PROFILE
+// API: VIEW PERSONAL COMMUNICATION PROFILE
 // =====================================================
 
 app.get(
@@ -2211,9 +2214,14 @@ app.get(
         });
       }
 
-      res.json({ success: true, profile });
+      res.json({
+        success: true,
+        profile
+      });
     } catch (error) {
-      res.status(500).json({ error: error.message });
+      res.status(500).json({
+        error: error.message
+      });
     }
   }
 );
@@ -2251,7 +2259,10 @@ app.get('/api/view-once', adminAuth, async (req, res) => {
     });
   } catch (error) {
     log('ERROR', 'View-once list failed', error);
-    res.status(500).json({ error: error.message });
+
+    res.status(500).json({
+      error: error.message
+    });
   }
 });
 
@@ -2304,47 +2315,39 @@ async function sendViewOnceFile(req, res, attachment) {
   }
 }
 
-app.get(
-  '/api/view-once/:id',
-  adminAuth,
-  (req, res) => sendViewOnceFile(req, res, false)
+app.get('/api/view-once/:id', adminAuth, (req, res) =>
+  sendViewOnceFile(req, res, false)
 );
 
-app.get(
-  '/api/view-once/:id/download',
-  adminAuth,
-  (req, res) => sendViewOnceFile(req, res, true)
+app.get('/api/view-once/:id/download', adminAuth, (req, res) =>
+  sendViewOnceFile(req, res, true)
 );
 
 // =====================================================
 // API: DELETE VIEW-ONCE MEDIA
 // =====================================================
 
-app.delete(
-  '/api/view-once/:id',
-  adminAuth,
-  async (req, res) => {
-    try {
-      const result = await viewOnceCollection.deleteOne({
-        _id: String(req.params.id || '')
-      });
+app.delete('/api/view-once/:id', adminAuth, async (req, res) => {
+  try {
+    const result = await viewOnceCollection.deleteOne({
+      _id: String(req.params.id || '')
+    });
 
-      if (!result.deletedCount) {
-        return res.status(404).json({
-          error: 'View-once media not found.'
-        });
-      }
-
-      res.json({
-        success: true,
-        message: 'View-once media deleted.'
+    if (!result.deletedCount) {
+      return res.status(404).json({
+        error: 'View-once media not found.'
       });
-    } catch (error) {
-      log('ERROR', 'View-once deletion failed', error);
-      res.status(500).json({ error: error.message });
     }
+
+    res.json({
+      success: true,
+      message: 'View-once media deleted.'
+    });
+  } catch (error) {
+    log('ERROR', 'View-once deletion failed', error);
+    res.status(500).json({ error: error.message });
   }
-);
+});
 
 // =====================================================
 // HEALTH
@@ -2353,17 +2356,25 @@ app.delete(
 app.get('/health', (req, res) => {
   res.json({
     status: 'ok',
+
     mongoConnected,
     aiConnected,
+
     botPower,
     groupMessaging,
+
     conversationMemory: true,
     personalCommunicationProfiles: true,
     viewOnceCapture: true,
+
     privateChatCooldownMinutes: 3,
+
     accounts: accounts.size,
-    connectedAccounts: [...accounts.values()]
-      .filter(account => account.connected).length,
+
+    connectedAccounts: [...accounts.values()].filter(
+      account => account.connected
+    ).length,
+
     uptimeSeconds: Math.floor(process.uptime())
   });
 });
@@ -2376,9 +2387,19 @@ app.get(['/', '/index.html'], (req, res) => {
   res.sendFile(path.join(__dirname, 'index.html'));
 });
 
+// =====================================================
+// UNKNOWN ROUTES
+// =====================================================
+
 app.use((req, res) => {
-  res.status(404).json({ error: 'Route not found.' });
+  res.status(404).json({
+    error: 'Route not found.'
+  });
 });
+
+// =====================================================
+// HTTP ERROR HANDLER
+// =====================================================
 
 app.use((error, req, res, next) => {
   log('ERROR', 'HTTP error', error);
@@ -2391,7 +2412,7 @@ app.use((error, req, res, next) => {
 });
 
 // =====================================================
-// START HTTP SERVER
+// START SERVER
 // =====================================================
 
 const server = app.listen(config.port, '0.0.0.0', () => {
@@ -2399,7 +2420,7 @@ const server = app.listen(config.port, '0.0.0.0', () => {
 });
 
 // =====================================================
-// STARTUP — PRESERVE SAVED AUTH
+// STARTUP
 // =====================================================
 
 async function startBot() {
@@ -2468,7 +2489,7 @@ async function startBot() {
 
     log('SUCCESS', 'MongoDB connected');
     log('SUCCESS', 'Conversation memory initialized');
-    log('SUCCESS', 'Communication profiles initialized');
+    log('SUCCESS', 'Personal communication profiles initialized');
     log('SUCCESS', 'View-once media store initialized');
 
     if (aiClient) {
@@ -2487,7 +2508,7 @@ async function startBot() {
 
         log(
           aiConnected ? 'SUCCESS' : 'WARN',
-          'Gemini connection test',
+          'Gemini test',
           aiConnected ? 'Gemini is working' : 'Empty response'
         );
       } catch (error) {
@@ -2524,6 +2545,7 @@ async function shutdown(signal) {
   if (shuttingDown) return;
 
   shuttingDown = true;
+
   log('WARN', 'Shutdown started', signal);
 
   for (const account of accounts.values()) {
@@ -2534,7 +2556,7 @@ async function shutdown(signal) {
       account.reconnectTimer = null;
     }
 
-    clearPairingTimeout(account);
+    clearPairingTimer(account);
 
     if (account.sock) {
       try {
@@ -2548,7 +2570,10 @@ async function shutdown(signal) {
       await mongoClient.close();
     }
 
-    server.close(() => process.exit(0));
+    server.close(() => {
+      process.exit(0);
+    });
+
     setTimeout(() => process.exit(0), 8000).unref();
   } catch (error) {
     log('ERROR', 'Shutdown failed', error);
