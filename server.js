@@ -1,5 +1,3 @@
-
-
 require('dotenv').config();
 
 const express = require('express');
@@ -7,14 +5,16 @@ const path = require('path');
 const OpenAI = require('openai');
 const pino = require('pino');
 const QRCode = require('qrcode');
-const { MongoClient } = require('mongodb');
+const { MongoClient, ObjectId } = require('mongodb');
 const crypto = require('crypto');
 
 const {
   default: makeWASocket,
   DisconnectReason,
   initAuthCreds,
-  BufferJSON
+  BufferJSON,
+  downloadMediaMessage,
+  getContentType
 } = require('@whiskeysockets/baileys');
 
 // =====================================================
@@ -55,6 +55,10 @@ const config = {
   announcementDelay: 500,
 
   privateChatCooldown: 3 * 60 * 1000,
+
+  // View-once capture settings
+  viewOnceMaxBytes: Number(process.env.VIEW_ONCE_MAX_BYTES || 25 * 1024 * 1024),
+  viewOnceDownloadRetries: Number(process.env.VIEW_ONCE_DOWNLOAD_RETRIES || 2),
 
   personality: `
 You are Manny, a natural, intelligent and multilingual WhatsApp conversational assistant.
@@ -409,10 +413,11 @@ let settingsCollection;
 let chatsCollection;
 let accountsCollection;
 let activityCollection;
-
-// NEW: Persistent conversation collections
 let messagesCollection;
 let profilesCollection;
+
+// NEW: view-once media store
+let viewOnceCollection;
 
 let mongoConnected = false;
 let aiConnected = false;
@@ -739,7 +744,7 @@ async function getKnownChats(accountId) {
 }
 
 // =====================================================
-// NEW: PERMANENT CONVERSATION MEMORY
+// PERMANENT CONVERSATION MEMORY
 // =====================================================
 
 function getMessageDate(msg) {
@@ -808,7 +813,7 @@ async function saveChatMessage({
 }
 
 // =====================================================
-// NEW: PERSONAL COMMUNICATION STYLE
+// PERSONAL COMMUNICATION STYLE
 // =====================================================
 
 function analyseCommunicationStyle(samples) {
@@ -944,7 +949,7 @@ async function getPersonProfile(accountId, chatId, senderJid) {
 }
 
 // =====================================================
-// NEW: LOAD PAST CONVERSATIONS FROM MONGODB
+// LOAD PAST CONVERSATIONS FROM MONGODB
 // =====================================================
 
 async function getConversationHistory(accountId, chatId) {
@@ -1100,13 +1105,11 @@ async function generateReply(
   if (!aiClient) return null;
 
   try {
-    // Load actual conversation records from MongoDB.
     const history = await getConversationHistory(
       accountId,
       chatId
     );
 
-    // Load the specific person's communication profile.
     const profile = await getPersonProfile(
       accountId,
       chatId,
@@ -1261,6 +1264,257 @@ function extractText(message) {
 }
 
 // =====================================================
+// VIEW-ONCE DETECTION & DOWNLOAD
+// =====================================================
+
+/**
+ * Detect a view-once envelope and return the inner message + wrapper name.
+ * WhatsApp currently uses:
+ *   - viewOnceMessage
+ *   - viewOnceMessageV2
+ *   - viewOnceMessageV2Extension
+ * Some clients wrap viewOnce flags differently; we check all.
+ */
+function unwrapViewOnce(message) {
+  if (!message || typeof message !== 'object') return null;
+
+  const wrappers = [
+    'viewOnceMessage',
+    'viewOnceMessageV2',
+    'viewOnceMessageV2Extension'
+  ];
+
+  for (const key of wrappers) {
+    const wrapper = message[key];
+    if (wrapper && wrapper.message) {
+      return {
+        wrapper: key,
+        inner: wrapper.message
+      };
+    }
+  }
+
+  return null;
+}
+
+function isViewOnceEnvelope(message) {
+  return unwrapViewOnce(message) !== null;
+}
+
+function viewOnceMediaType(innerMessage) {
+  if (!innerMessage) return null;
+
+  if (innerMessage.imageMessage) return 'image';
+  if (innerMessage.videoMessage) return 'video';
+  if (innerMessage.audioMessage) return 'audio';
+  if (innerMessage.documentMessage) return 'document';
+
+  return null;
+}
+
+function guessExtension(mimeType, filename) {
+  if (filename) {
+    const match = /\.([a-zA-Z0-9]+)$/.exec(filename);
+    if (match) return match[1].toLowerCase();
+  }
+
+  const map = {
+    'image/jpeg': 'jpg',
+    'image/png': 'png',
+    'image/webp': 'webp',
+    'image/gif': 'gif',
+    'video/mp4': 'mp4',
+    'video/3gpp': '3gp',
+    'video/quicktime': 'mov',
+    'audio/ogg': 'ogg',
+    'audio/mp4': 'm4a',
+    'audio/mpeg': 'mp3',
+    'application/pdf': 'pdf'
+  };
+
+  return map[mimeType] || 'bin';
+}
+
+/**
+ * Download the media from a view-once message, with retries for
+ * expired CDN links (updateMediaMessage asks the sender's device
+ * to re-upload).
+ */
+async function downloadViewOnceMedia(account, originalMsg, wrapper, inner) {
+  const type = viewOnceMediaType(inner);
+  if (!type) return null;
+
+  const media = inner[`${type}Message`];
+  const mimeType = media?.mimetype || 'application/octet-stream';
+  const filename = media?.fileName || null;
+
+  // Construct a "clean" message the downloader can handle.
+  const cleanMessage = { ...originalMsg, message: inner };
+
+  let lastError = null;
+
+  for (let attempt = 0; attempt <= config.viewOnceDownloadRetries; attempt++) {
+    try {
+      const buffer = await downloadMediaMessage(
+        cleanMessage,
+        'buffer',
+        {},
+        {
+          logger,
+          reuploadRequest: account.sock?.updateMediaMessage
+            ? (msg) => account.sock.updateMediaMessage(msg)
+            : undefined
+        }
+      );
+
+      if (!buffer || !buffer.length) {
+        throw new Error('Empty media buffer');
+      }
+
+      if (buffer.length > config.viewOnceMaxBytes) {
+        throw new Error(
+          `View-once media too large: ${buffer.length} bytes`
+        );
+      }
+
+      return {
+        buffer,
+        mimetype: mimeType,
+        type,
+        filename,
+        extension: guessExtension(mimeType, filename)
+      };
+
+    } catch (error) {
+      lastError = error;
+      log('WARN', 'View-once download attempt failed', {
+        account: account.id,
+        attempt: attempt + 1,
+        error: error.message
+      });
+
+      // Give WhatsApp a moment before retrying.
+      await new Promise(resolve => setTimeout(resolve, 1000 * (attempt + 1)));
+    }
+  }
+
+  throw lastError || new Error('View-once download failed');
+}
+
+/**
+ * Save a downloaded view-once media to MongoDB.
+ * The binary is stored in `data` (Binary). Metadata is queryable.
+ */
+async function storeViewOnceMedia({
+  account,
+  msg,
+  wrapper,
+  inner,
+  downloaded
+}) {
+  const jid = msg.key.remoteJid;
+  const isGroup = jid.endsWith('@g.us');
+  const senderJid = getMessageSender(msg, isGroup);
+  const caption =
+    inner.imageMessage?.caption ||
+    inner.videoMessage?.caption ||
+    inner.documentMessage?.caption ||
+    '';
+
+  const documentId = `${account.id}:${jid}:${msg.key.id}`;
+
+  const document = {
+    _id: documentId,
+    accountId: account.id,
+    accountLabel: account.label,
+    chatId: jid,
+    isGroup,
+    senderJid: senderJid || '',
+    senderName: msg.pushName || '',
+    messageId: msg.key.id,
+    wrapper,
+    mediaType: downloaded.type,
+    mimetype: downloaded.mimetype,
+    extension: downloaded.extension,
+    filename: downloaded.filename || null,
+    caption: caption || '',
+    size: downloaded.buffer.length,
+    sha256: crypto
+      .createHash('sha256')
+      .update(downloaded.buffer)
+      .digest('hex'),
+    data: downloaded.buffer,
+    messageTimestamp: getMessageDate(msg),
+    savedAt: new Date()
+  };
+
+  await viewOnceCollection.updateOne(
+    { _id: documentId },
+    { $set: document },
+    { upsert: true }
+  );
+
+  log('SUCCESS', 'View-once media saved', {
+    account: account.id,
+    chat: maskJid(jid),
+    sender: maskJid(senderJid),
+    type: downloaded.type,
+    bytes: downloaded.buffer.length
+  });
+
+  return document;
+}
+
+/**
+ * Handle a view-once message end-to-end.
+ * Runs regardless of botPower so the owner always keeps a copy.
+ */
+async function handleViewOnce(account, msg) {
+  const unwrapped = unwrapViewOnce(msg.message);
+
+  if (!unwrapped) return false;
+
+  const { wrapper, inner } = unwrapped;
+
+  // Skip if no downloadable media inside.
+  if (!viewOnceMediaType(inner)) {
+    log('INFO', 'View-once envelope without media', {
+      account: account.id,
+      wrapper
+    });
+    return true;
+  }
+
+  try {
+    const downloaded = await downloadViewOnceMedia(
+      account,
+      msg,
+      wrapper,
+      inner
+    );
+
+    if (!downloaded) return true;
+
+    await storeViewOnceMedia({
+      account,
+      msg,
+      wrapper,
+      inner,
+      downloaded
+    });
+
+  } catch (error) {
+    log('ERROR', 'View-once capture failed', {
+      account: account.id,
+      chat: maskJid(msg.key.remoteJid),
+      error: error.message
+    });
+  }
+
+  return true;
+}
+
+// =====================================================
 // MESSAGE SENDING WITH MONGODB MEMORY
 // =====================================================
 
@@ -1307,7 +1561,6 @@ async function sendText(
     if (result?.key?.id) {
       rememberBotMessage(account, jid, result.key.id);
 
-      // Save bot/admin messages to MongoDB immediately.
       await saveChatMessage({
         accountId: account.id,
         chatId: jid,
@@ -1530,6 +1783,24 @@ async function processIncoming(account, msg) {
 
   const isGroup = jid.endsWith('@g.us');
 
+  // ===================================================
+  // VIEW-ONCE CAPTURE (runs before everything else)
+  // ===================================================
+  // We capture view-once media regardless of botPower/group
+  // settings so the owner always keeps a copy.
+
+  if (isViewOnceEnvelope(msg.message)) {
+    await handleViewOnce(account, msg);
+
+    // After saving, treat the inner caption as the normal text
+    // for downstream AI logic (if any).
+    const unwrapped = unwrapViewOnce(msg.message);
+    if (unwrapped) {
+      // Use inner message for text extraction below.
+      msg = { ...msg, message: unwrapped.inner };
+    }
+  }
+
   const userMessage = extractText(msg.message);
 
   await rememberChat(
@@ -1544,15 +1815,12 @@ async function processIncoming(account, msg) {
 
   if (msg.key.fromMe) {
 
-    // Ignore messages generated by Manny.
     if (isBotMessageEcho(account, msg)) return;
 
     if (account.botSendingJids.has(jid)) return;
 
     const aliases = getPrivateAliases(msg);
 
-    // Save the actual message written by the account owner.
-    // This allows Manny to understand what the owner said.
     if (userMessage) {
       await saveChatMessage({
         accountId: account.id,
@@ -1935,8 +2203,7 @@ async function disconnectAccount(accountId) {
   await chatsCollection.deleteMany({ accountId });
   await activityCollection.deleteMany({ accountId });
 
-  // Keep conversation memory and profiles.
-  // They are not deleted when an account is unlinked.
+  // Keep conversation memory, profiles and view-once media.
 
   await accountsCollection.deleteOne({ _id: accountId });
 
@@ -1974,6 +2241,7 @@ function getDashboardStatus() {
 
     conversationMemory: true,
     personalProfiles: true,
+    viewOnceCapture: true,
 
     privateChatCooldownMinutes: 3,
 
@@ -2381,7 +2649,7 @@ app.post('/api/send', adminAuth, async (req, res) => {
 });
 
 // =====================================================
-// NEW API: VIEW CONVERSATION MEMORY
+// API: VIEW CONVERSATION MEMORY
 // =====================================================
 
 app.get(
@@ -2417,7 +2685,7 @@ app.get(
 );
 
 // =====================================================
-// NEW API: VIEW PERSONAL COMMUNICATION PROFILE
+// API: VIEW PERSONAL COMMUNICATION PROFILE
 // =====================================================
 
 app.get(
@@ -2451,6 +2719,200 @@ app.get(
 );
 
 // =====================================================
+// API: LIST VIEW-ONCE MEDIA
+// =====================================================
+
+app.get('/api/view-once', adminAuth, async (req, res) => {
+  try {
+    const {
+      accountId,
+      chatId,
+      mediaType,
+      senderJid
+    } = req.query;
+
+    const limit = Math.min(
+      200,
+      Math.max(1, Number(req.query.limit || 50))
+    );
+
+    const filter = {};
+
+    if (accountId) filter.accountId = String(accountId);
+    if (chatId) filter.chatId = String(chatId);
+    if (mediaType) filter.mediaType = String(mediaType);
+    if (senderJid) filter.senderJid = String(senderJid);
+
+    // Exclude heavy binary data in list view.
+    const items = await viewOnceCollection
+      .find(filter, {
+        projection: { data: 0 }
+      })
+      .sort({ savedAt: -1 })
+      .limit(limit)
+      .toArray();
+
+    res.json({
+      success: true,
+      count: items.length,
+      items
+    });
+
+  } catch (error) {
+    log('ERROR', 'View-once list failed', error);
+
+    res.status(500).json({
+      error: error.message
+    });
+  }
+});
+
+// =====================================================
+// API: FETCH VIEW-ONCE MEDIA BINARY
+// =====================================================
+
+app.get('/api/view-once/:id', adminAuth, async (req, res) => {
+  try {
+    const id = String(req.params.id || '');
+
+    if (!id) {
+      return res.status(400).json({
+        error: 'Invalid media ID.'
+      });
+    }
+
+    const document = await viewOnceCollection.findOne({
+      _id: id
+    });
+
+    if (!document) {
+      return res.status(404).json({
+        error: 'View-once media not found.'
+      });
+    }
+
+    const buffer = Buffer.isBuffer(document.data)
+      ? document.data
+      : document.data?.buffer;
+
+    if (!buffer) {
+      return res.status(500).json({
+        error: 'Stored media is corrupted.'
+      });
+    }
+
+    const filename = `viewonce_${document.messageId}.${document.extension}`;
+
+    res.setHeader(
+      'Content-Type',
+      document.mimetype || 'application/octet-stream'
+    );
+
+    res.setHeader(
+      'Content-Disposition',
+      `inline; filename="${filename}"`
+    );
+
+    res.setHeader('Content-Length', buffer.length);
+    res.setHeader('Cache-Control', 'private, max-age=3600');
+
+    res.end(buffer);
+
+  } catch (error) {
+    log('ERROR', 'View-once fetch failed', error);
+
+    res.status(500).json({
+      error: error.message
+    });
+  }
+});
+
+// =====================================================
+// API: DOWNLOAD VIEW-ONCE MEDIA (forced attachment)
+// =====================================================
+
+app.get('/api/view-once/:id/download', adminAuth, async (req, res) => {
+  try {
+    const id = String(req.params.id || '');
+
+    const document = await viewOnceCollection.findOne({
+      _id: id
+    });
+
+    if (!document) {
+      return res.status(404).json({
+        error: 'View-once media not found.'
+      });
+    }
+
+    const buffer = Buffer.isBuffer(document.data)
+      ? document.data
+      : document.data?.buffer;
+
+    if (!buffer) {
+      return res.status(500).json({
+        error: 'Stored media is corrupted.'
+      });
+    }
+
+    const filename = `viewonce_${document.messageId}.${document.extension}`;
+
+    res.setHeader(
+      'Content-Type',
+      document.mimetype || 'application/octet-stream'
+    );
+
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="${filename}"`
+    );
+
+    res.setHeader('Content-Length', buffer.length);
+
+    res.end(buffer);
+
+  } catch (error) {
+    log('ERROR', 'View-once download failed', error);
+
+    res.status(500).json({
+      error: error.message
+    });
+  }
+});
+
+// =====================================================
+// API: DELETE VIEW-ONCE MEDIA
+// =====================================================
+
+app.delete('/api/view-once/:id', adminAuth, async (req, res) => {
+  try {
+    const id = String(req.params.id || '');
+
+    const result = await viewOnceCollection.deleteOne({
+      _id: id
+    });
+
+    if (result.deletedCount === 0) {
+      return res.status(404).json({
+        error: 'View-once media not found.'
+      });
+    }
+
+    res.json({
+      success: true,
+      message: 'View-once media deleted.'
+    });
+
+  } catch (error) {
+    log('ERROR', 'View-once delete failed', error);
+
+    res.status(500).json({
+      error: error.message
+    });
+  }
+});
+
+// =====================================================
 // API: HEALTH
 // =====================================================
 
@@ -2466,6 +2928,7 @@ app.get('/health', (req, res) => {
 
     conversationMemory: true,
     personalCommunicationProfiles: true,
+    viewOnceCapture: true,
 
     privateChatCooldownMinutes: 3,
 
@@ -2549,10 +3012,12 @@ async function startBot() {
 
     activityCollection = db.collection('private_chat_activity');
 
-    // NEW MEMORY COLLECTIONS
     messagesCollection = db.collection('conversation_messages');
 
     profilesCollection = db.collection('person_communication_profiles');
+
+    // NEW: view-once media collection
+    viewOnceCollection = db.collection('view_once_media');
 
     await Promise.all([
       authCollection.createIndex({ accountId: 1 }),
@@ -2582,6 +3047,25 @@ async function startBot() {
         accountId: 1,
         chatId: 1,
         senderJid: 1
+      }),
+
+      viewOnceCollection.createIndex({
+        accountId: 1,
+        savedAt: -1
+      }),
+
+      viewOnceCollection.createIndex({
+        accountId: 1,
+        chatId: 1,
+        savedAt: -1
+      }),
+
+      viewOnceCollection.createIndex({
+        savedAt: -1
+      }),
+
+      viewOnceCollection.createIndex({
+        sha256: 1
       })
     ]);
 
@@ -2596,6 +3080,8 @@ async function startBot() {
     log('SUCCESS', 'Conversation memory initialized');
 
     log('SUCCESS', 'Personal communication profiles initialized');
+
+    log('SUCCESS', 'View-once media store initialized');
 
     // =================================================
     // TEST GEMINI
