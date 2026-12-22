@@ -1,3 +1,4 @@
+
 require('dotenv').config();
 
 const express = require('express');
@@ -14,6 +15,7 @@ const DisconnectReason = wa.DisconnectReason;
 const initAuthCreds = wa.initAuthCreds;
 const BufferJSON = wa.BufferJSON;
 const downloadMediaMessage = wa.downloadMediaMessage;
+const downloadContentFromMessage = wa.downloadContentFromMessage;
 const fetchLatestVersion = wa['fetchLatest' + 'Bai' + 'leysVersion'];
 const Browsers = wa.Browsers;
 const makeCacheableSignalKeyStore = wa.makeCacheableSignalKeyStore;
@@ -49,28 +51,23 @@ You are Manny, a natural, intelligent and multilingual WhatsApp conversational a
 - French = French, Spanish = Spanish, Arabic = Arabic, Chinese = Chinese, etc.
 - Never use Kiswahili because an earlier message had Kiswahili.
 - Never use English because an earlier bot reply had English.
-- Never copy the account owner's language if the incoming person's language is different.
 - Never switch languages halfway through a reply.
 - Never let previous assistant messages determine the current reply language.
 - If latest message is too short to identify language, use that same person's previous incoming messages.
-- Previous conversations are for context and personality, NOT to override the current message's language.
 
 3. EXPLICIT LANGUAGE REQUESTS
 - Respect "Speak French", "Use English", "Let's speak Kiswahili", "From now on speak German", etc.
-- Follow continuing language preference when explicitly requested.
 
 4. CONVERSATION MEMORY
 - Use stored history to understand ongoing topics.
 - Distinguish messages from the account owner vs bot replies.
 - Never invent previous conversations, promises, or owner statements.
-- Do not ask for information already available in context.
 
 5. PERSONALITY AND ENERGY
 - Match the contact's message length, tone, slang, emojis, punctuation.
 - Do not sound like customer care.
 - Never auto-reply "How can I help you?" or similar robotic lines.
 - Normally one natural sentence, two when necessary.
-- Do not force slang or overuse emojis.
 
 6. GROUPS
 - Understand group context, distinguish participants, match each speaker's language.
@@ -87,7 +84,8 @@ const mongoClient = new MongoClient(config.mongoUri || '', {
   maxPoolSize: 30
 });
 
-const logger = pino({ level: process.env.BAILEYS_LOG_LEVEL || 'warn' });
+// Silent Baileys internal logger to prevent group/session retry noise
+const logger = pino({ level: 'silent' });
 
 let aiClient = null;
 if (config.geminiKey) {
@@ -118,9 +116,8 @@ function log(level, msg, details) {
   const fn = level === 'ERROR' ? 'error' : level === 'WARN' ? 'warn' : 'log';
   let extra = '';
   if (details !== undefined) {
-    if (details instanceof Error) {
-      extra = details.stack || details.message;
-    } else {
+    if (details instanceof Error) extra = details.message;
+    else {
       try { extra = JSON.stringify(details); }
       catch (e) { extra = String(details); }
     }
@@ -317,10 +314,6 @@ function analyseCommunicationStyle(samples) {
 
   const combined = texts.join(' ');
   const emojiCount = (combined.match(/\p{Extended_Pictographic}/gu) || []).length;
-  const upperCount = (combined.match(/[A-Z]/g) || []).length;
-  const lowerCount = (combined.match(/[a-z]/g) || []).length;
-  const punctCount = (combined.match(/[!?.,]/g) || []).length;
-
   const slangWords = [
     'bro', 'boss', 'msee', 'maze', 'niaje', 'sasa',
     'poa', 'fiti', 'wueh', 'wah', 'fr', 'lol',
@@ -339,8 +332,6 @@ function analyseCommunicationStyle(samples) {
   if (detectedSlang.length) {
     traits.push(`Uses casual expressions such as ${detectedSlang.join(', ')}`);
   }
-  if (upperCount > lowerCount * 0.4) traits.push('Sometimes uses uppercase emphasis');
-  if (punctCount > texts.length * 2) traits.push('Uses expressive punctuation');
 
   return traits.join('. ') + '.';
 }
@@ -352,7 +343,6 @@ async function updateProfile(accountId, chatId, senderJid, senderName, text) {
   const ex = await profilesCol.findOne({ _id: id });
   const old = ex && ex.recentMessages ? ex.recentMessages : [];
   const samples = old.concat([String(text).slice(0, 300)]).slice(-15);
-  const style = analyseCommunicationStyle(samples);
 
   await profilesCol.updateOne(
     { _id: id },
@@ -363,7 +353,7 @@ async function updateProfile(accountId, chatId, senderJid, senderName, text) {
         senderJid,
         senderName: senderName || (ex && ex.senderName) || '',
         recentMessages: samples,
-        communicationStyle: style,
+        communicationStyle: analyseCommunicationStyle(samples),
         lastMessageAt: new Date(),
         updatedAt: new Date()
       },
@@ -480,7 +470,6 @@ function normalizeIncomingMessage(message) {
     break;
   }
 
-  // Direct media with viewOnce: true
   if (!isViewOnce && current) {
     const t = voType(current);
     const media = t ? current[t + 'Message'] : null;
@@ -535,48 +524,72 @@ function guessExt(mime, fn) {
   return map[mime] || 'bin';
 }
 
-async function downloadMediaBuffer(account, originalMsg, inner) {
+// Reliable view-once media downloader using downloadContentFromMessage first
+async function downloadViewOnceBuffer(account, originalMsg, inner, type) {
+  const media = inner[type + 'Message'];
+  let lastErr = null;
+
+  // Method 1: direct downloadContentFromMessage on the media object
+  for (let attempt = 0; attempt <= config.viewOnceDownloadRetries; attempt++) {
+    try {
+      const stream = await downloadContentFromMessage(media, type);
+      const chunks = [];
+      for await (const chunk of stream) chunks.push(chunk);
+      const buf = Buffer.concat(chunks);
+
+      if (!buf || !buf.length) throw new Error('Empty media buffer');
+      if (buf.length > config.viewOnceMaxBytes) {
+        throw new Error(`Media too large: ${buf.length} bytes`);
+      }
+      return buf;
+    } catch (e) {
+      lastErr = e;
+      log('WARN', 'downloadContentFromMessage attempt failed', {
+        account: account.id,
+        attempt: attempt + 1,
+        error: e.message
+      });
+      await sleep(800 * (attempt + 1));
+    }
+  }
+
+  // Method 2: downloadMediaMessage with safely wrapped reuploadRequest
+  const safeReupload = async m => {
+    try {
+      if (account.sock && typeof account.sock.updateMediaMessage === 'function') {
+        await account.sock.updateMediaMessage({
+          key: (m && m.key) || originalMsg.key,
+          message: (m && m.message) || originalMsg.message
+        });
+      }
+    } catch (e) {
+      log('WARN', 'Safe reuploadRequest failed', e.message);
+    }
+  };
+
   const candidates = [
     { ...originalMsg, message: inner },
     originalMsg
   ];
 
-  let lastError = null;
-
-  const reuploadRequest = async m => {
-    try {
-      if (account.sock && typeof account.sock.updateMediaMessage === 'function') {
-        return await account.sock.updateMediaMessage(m);
-      }
-    } catch (e) {
-      log('WARN', 'updateMediaMessage failed', e.message);
-    }
-    return null;
-  };
-
   for (const candidate of candidates) {
-    for (
-      let attempt = 0;
-      attempt <= config.viewOnceDownloadRetries;
-      attempt++
-    ) {
+    for (let attempt = 0; attempt <= config.viewOnceDownloadRetries; attempt++) {
       try {
         const buf = await downloadMediaMessage(
           candidate,
           'buffer',
-          { logger, reuploadRequest },
-          { logger, reuploadRequest }
+          { logger, reuploadRequest: safeReupload },
+          { logger, reuploadRequest: safeReupload }
         );
 
         if (!buf || !buf.length) throw new Error('Empty media buffer');
         if (buf.length > config.viewOnceMaxBytes) {
           throw new Error(`Media too large: ${buf.length} bytes`);
         }
-
         return buf;
       } catch (e) {
-        lastError = e;
-        log('WARN', 'View-once download retry', {
+        lastErr = e;
+        log('WARN', 'downloadMediaMessage attempt failed', {
           account: account.id,
           attempt: attempt + 1,
           error: e.message
@@ -586,7 +599,7 @@ async function downloadMediaBuffer(account, originalMsg, inner) {
     }
   }
 
-  throw lastError || new Error('View-once download failed');
+  throw lastErr || new Error('View-once download failed');
 }
 
 async function handleViewOnce(account, msg, normalized) {
@@ -620,7 +633,7 @@ async function handleViewOnce(account, msg, normalized) {
       (inner.documentMessage && inner.documentMessage.caption) ||
       '';
 
-    const buf = await downloadMediaBuffer(account, msg, inner);
+    const buf = await downloadViewOnceBuffer(account, msg, inner, type);
 
     const jid = msg.key.remoteJid;
     const isGroup = jid.endsWith('@g.us');
@@ -896,9 +909,10 @@ async function processIncoming(account, msg) {
   const isGroup = jid.endsWith('@g.us');
   const originalMsg = msg;
 
-  // Normalize wrappers (ephemeral / view-once / deviceSent)
   const normalized = normalizeIncomingMessage(originalMsg.message);
-  const innerType = voType(normalized.inner) || Object.keys(normalized.inner || {}).find(k => k !== 'messageContextInfo');
+  const innerType =
+    voType(normalized.inner) ||
+    Object.keys(normalized.inner || {}).find(k => k !== 'messageContextInfo');
 
   log('INFO', 'Incoming message', {
     account: account.id,
@@ -909,7 +923,7 @@ async function processIncoming(account, msg) {
     wrapper: normalized.wrapper || null
   });
 
-  // Capture view-once FIRST, unconditionally
+  // 1. CAPTURE VIEW-ONCE FIRST (unconditionally)
   if (normalized.isViewOnce) {
     await handleViewOnce(account, originalMsg, normalized);
   }
@@ -921,7 +935,7 @@ async function processIncoming(account, msg) {
   const userMessage = extractText(msg.message);
   await rememberChat(account.id, jid, originalMsg.pushName || '');
 
-  // Outgoing messages from account owner (or bot echo)
+  // 2. OUTGOING MESSAGES FROM ACCOUNT OWNER
   if (originalMsg.key.fromMe) {
     if (isBotEcho(account, originalMsg)) return;
     if (account.botSendingJids.has(jid)) return;
@@ -948,7 +962,7 @@ async function processIncoming(account, msg) {
     return;
   }
 
-  // Incoming message rules
+  // 3. INCOMING MESSAGE RULES
   if (!botPower) return;
   if (isGroup && !groupMessaging) return;
   if (!isGroup && account.manualTakeover) return;
@@ -981,6 +995,7 @@ async function processIncoming(account, msg) {
 
   if (!isGroup && await isCooling(account.id, checkList)) return;
 
+  // 4. GENERATE AI REPLY
   const reply = await generateReply(
     account.id,
     jid,
@@ -1069,11 +1084,20 @@ async function connectAccount(accountId, options) {
       printQRInTerminal: false,
       browser: Browsers.macOS('Chrome'),
       qrTimeout: 120000,
-      markOnlineOnConnect: true,
-      emitOwnEvents: true,
+      markOnlineOnConnect: false,
+      emitOwnEvents: false,
       syncFullHistory: false,
       connectTimeoutMs: 60000,
-      keepAliveIntervalMs: 25000
+      keepAliveIntervalMs: 25000,
+      getMessage: async key => {
+        try {
+          const doc = await messagesCol.findOne({
+            _id: account.id + ':' + key.remoteJid + ':' + key.id
+          });
+          if (doc && doc.rawMessage) return doc.rawMessage;
+        } catch (e) {}
+        return undefined;
+      }
     });
 
     account.sock = socket;
@@ -1111,8 +1135,6 @@ async function connectAccount(accountId, options) {
         account.qr = null;
         account.reconnectAttempts = 0;
         account.credsRegistered = true;
-
-        try { await socket.sendPresenceUpdate('available'); } catch (e) {}
 
         log('SUCCESS', 'WhatsApp connected', { account: account.id });
       }
@@ -1535,7 +1557,6 @@ async function startBot() {
       }
     }
 
-    // Only auto-connect accounts that already have registered credentials
     for (const a of accounts.values()) {
       try {
         const creds = await readAuth(a.id, 'creds');
@@ -1564,5 +1585,5 @@ startBot();
 process.on('SIGTERM', () => process.exit(0));
 process.on('SIGINT', () => process.exit(0));
 process.on('unhandledRejection', e => {
-  log('ERROR', 'Unhandled rejection', e && e.stack ? e.stack : e);
+  log('ERROR', 'Unhandled rejection', e && e.message ? e.message : e);
 });
