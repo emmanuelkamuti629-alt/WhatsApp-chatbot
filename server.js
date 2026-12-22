@@ -19,6 +19,8 @@ const fetchLatestVersion = wa['fetchLatest' + 'Bai' + 'leysVersion'];
 const Browsers = wa.Browsers;
 const makeCacheableSignalKeyStore = wa.makeCacheableSignalKeyStore;
 
+const instanceId = 'srv_' + crypto.randomUUID().replace(/-/g, '').slice(0, 12);
+
 const config = {
   port: Number(process.env.PORT || 3000),
   mongoUri: process.env.MONGODB_URI,
@@ -32,7 +34,9 @@ const config = {
   temperature: 0.7,
   privateChatCooldown: 3 * 60 * 1000,
   viewOnceMaxBytes: 25 * 1024 * 1024,
-  viewOnceDownloadRetries: 2
+  viewOnceDownloadRetries: 2,
+  socketLockTtlMs: 35000,
+  socketLockHeartbeatMs: 10000
 };
 
 const personality = `
@@ -96,7 +100,7 @@ if (config.geminiKey) {
 }
 
 let authCol, settingsCol, chatsCol, accountsCol;
-let activityCol, messagesCol, profilesCol, viewOnceCol, rawMessagesCol;
+let activityCol, messagesCol, profilesCol, viewOnceCol, rawMessagesCol, socketLocksCol;
 
 let mongoConnected = false;
 let aiConnected = false;
@@ -159,6 +163,103 @@ function adminAuth(req, res, next) {
   next();
 }
 
+// =====================================================
+// SOCKET LEASE LOCK (prevents dual-socket on Render deploy)
+// =====================================================
+
+async function acquireSocketLock(accountId) {
+  if (!socketLocksCol) return true;
+
+  const now = new Date();
+  const expiresAt = new Date(Date.now() + config.socketLockTtlMs);
+
+  try {
+    const result = await socketLocksCol.findOneAndUpdate(
+      {
+        _id: accountId,
+        $or: [
+          { owner: instanceId },
+          { expiresAt: { $lt: now } },
+          { expiresAt: { $exists: false } }
+        ]
+      },
+      {
+        $set: {
+          owner: instanceId,
+          expiresAt,
+          updatedAt: now
+        },
+        $setOnInsert: {
+          accountId,
+          createdAt: now
+        }
+      },
+      {
+        upsert: true,
+        returnDocument: 'after'
+      }
+    );
+
+    const doc = result && result.value ? result.value : result;
+    return !!(doc && doc.owner === instanceId);
+  } catch (e) {
+    if (e && e.code === 11000) {
+      return false;
+    }
+    log('WARN', 'Socket lock acquire failed', e.message);
+    return false;
+  }
+}
+
+function startLockHeartbeat(account) {
+  clearLockHeartbeat(account);
+
+  account.lockHeartbeat = setInterval(async () => {
+    if (!socketLocksCol) return;
+
+    try {
+      await socketLocksCol.updateOne(
+        { _id: account.id, owner: instanceId },
+        {
+          $set: {
+            expiresAt: new Date(Date.now() + config.socketLockTtlMs),
+            updatedAt: new Date()
+          }
+        }
+      );
+    } catch (e) {}
+  }, config.socketLockHeartbeatMs);
+
+  account.lockHeartbeat.unref?.();
+}
+
+function clearLockHeartbeat(account) {
+  if (account.lockHeartbeat) {
+    clearInterval(account.lockHeartbeat);
+    account.lockHeartbeat = null;
+  }
+}
+
+async function releaseSocketLock(accountId) {
+  if (!socketLocksCol) return;
+
+  try {
+    await socketLocksCol.deleteOne({ _id: accountId, owner: instanceId });
+  } catch (e) {}
+}
+
+async function releaseAllSocketLocks() {
+  if (!socketLocksCol) return;
+
+  try {
+    await socketLocksCol.deleteMany({ owner: instanceId });
+  } catch (e) {}
+}
+
+// =====================================================
+// SETTINGS & AUTH STORAGE
+// =====================================================
+
 async function loadSettings() {
   const s = await settingsCol.findOne({ _id: 'global' });
   if (s) {
@@ -195,6 +296,16 @@ async function readAuth(accountId, id) {
 async function mongoAuthState(accountId) {
   const stored = await readAuth(accountId, 'creds');
   const creds = stored || initAuthCreds();
+
+  // Normalize self identity (LID/ID) to prevent self-chat Signal mismatch
+  if (creds && creds.me) {
+    const idStr = String(creds.me.id || '');
+    const lidStr = String(creds.me.lid || '');
+
+    if (!lidStr && idStr.endsWith('@lid')) creds.me.lid = idStr;
+    if (!idStr && lidStr) creds.me.id = lidStr;
+  }
+
   if (!stored) await saveAuth(accountId, 'creds', creds);
 
   const keys = {
@@ -239,6 +350,8 @@ function createAccount(id, label, manualTakeover) {
     reconnectTimer: null,
     reconnectAttempts: 0,
     generation: 0,
+    lockHeartbeat: null,
+    me: null,
     botSentIds: new Map(),
     botSendingJids: new Map()
   };
@@ -437,6 +550,10 @@ async function isCooling(accountId, aliases) {
 
   return Date.now() - latest < config.privateChatCooldown;
 }
+
+// =====================================================
+// MESSAGE NORMALIZATION (EPHEMERAL + VIEW-ONCE + SELF)
+// =====================================================
 
 function voType(m) {
   if (!m) return null;
@@ -955,7 +1072,8 @@ async function processIncoming(account, msg) {
     log('WARN', 'Incoming message without decrypted message (stub/retry pending)', {
       account: account.id,
       chat: maskJid(jid),
-      id: originalMsg.key.id
+      id: originalMsg.key.id,
+      fromMe: !!originalMsg.key.fromMe
     });
     return;
   }
@@ -974,7 +1092,7 @@ async function processIncoming(account, msg) {
     innerKeys
   });
 
-  // 1. CAPTURE VIEW-ONCE FIRST (unconditionally)
+  // 1. CAPTURE VIEW-ONCE FIRST (unconditionally, including own/self-chat)
   if (normalized.isViewOnce) {
     await handleViewOnce(account, originalMsg, normalized);
   }
@@ -1076,7 +1194,13 @@ function scheduleReconnect(a, delay) {
     a.reconnectTimer = null;
     connectAccount(a.id).catch(e => log('ERROR', 'Reconnect failed', e.message));
   }, delay || 5000);
+
+  a.reconnectTimer.unref?.();
 }
+
+// =====================================================
+// WHATSAPP CONNECTION (WITH LOCK + BYPASS)
+// =====================================================
 
 async function connectAccount(accountId, options) {
   options = options || {};
@@ -1093,6 +1217,18 @@ async function connectAccount(accountId, options) {
     clearTimeout(account.reconnectTimer);
     account.reconnectTimer = null;
   }
+
+  // Acquire single-instance socket lock (prevents Render dual-socket Signal conflict)
+  const locked = await acquireSocketLock(accountId);
+  if (!locked) {
+    log('WARN', 'Socket lock held by another instance; waiting', {
+      account: accountId
+    });
+    scheduleReconnect(account, 4000);
+    return;
+  }
+
+  startLockHeartbeat(account);
 
   const generation = ++account.generation;
 
@@ -1118,6 +1254,7 @@ async function connectAccount(accountId, options) {
 
     const auth = await mongoAuthState(accountId);
     account.credsRegistered = !!auth.state.creds.registered;
+    account.me = auth.state.creds.me || null;
 
     if (generation !== account.generation) return;
 
@@ -1160,10 +1297,47 @@ async function connectAccount(accountId, options) {
 
     account.sock = socket;
 
+    // BYPASS: swallow bad-request from retry/encrypt queries to own LID/self
+    const originalQuery = socket.query.bind(socket);
+    socket.query = async (node, timeoutMs) => {
+      try {
+        return await originalQuery(node, timeoutMs);
+      } catch (err) {
+        const msgText = String((err && err.message) || err);
+        const xmlns = node && node.attrs && node.attrs.xmlns;
+
+        if (msgText.includes('bad-request') && xmlns === 'encrypt') {
+          log('WARN', 'Ignored bad-request on encrypt/retry query', {
+            account: account.id,
+            to: maskJid(node && node.attrs && node.attrs.to)
+          });
+
+          return {
+            tag: 'iq',
+            attrs: {
+              type: 'result',
+              id: (node && node.attrs && node.attrs.id) || '0',
+              from: (node && node.attrs && node.attrs.to) || ''
+            },
+            content: [
+              { tag: 'list', attrs: {}, content: [] }
+            ]
+          };
+        }
+
+        throw err;
+      }
+    };
+
     socket.ev.on('creds.update', async () => {
       if (generation !== account.generation) return;
-      try { await auth.saveCreds(); }
-      catch (e) { log('ERROR', 'Creds save failed', e.message); }
+      try {
+        await auth.saveCreds();
+        account.credsRegistered = !!auth.state.creds.registered;
+        account.me = auth.state.creds.me || null;
+      } catch (e) {
+        log('ERROR', 'Creds save failed', e.message);
+      }
     });
 
     socket.ev.on('connection.update', async update => {
@@ -1193,8 +1367,15 @@ async function connectAccount(accountId, options) {
         account.qr = null;
         account.reconnectAttempts = 0;
         account.credsRegistered = true;
+        account.me = auth.state.creds.me || null;
 
-        log('SUCCESS', 'WhatsApp connected', { account: account.id });
+        log('SUCCESS', 'WhatsApp connected', {
+          account: account.id,
+          instance: instanceId,
+          me: account.me
+            ? { id: account.me.id, lid: account.me.lid }
+            : null
+        });
       }
 
       if (update.connection === 'close') {
@@ -1219,6 +1400,7 @@ async function connectAccount(accountId, options) {
           account.pairingCode = null;
           account.state = 'needs_pairing';
           await authCol.deleteMany({ accountId });
+          await releaseSocketLock(accountId);
           return;
         }
 
@@ -1236,6 +1418,7 @@ async function connectAccount(accountId, options) {
           account.pairingInProgress = false;
           account.pairingCode = null;
           account.state = 'pairing_failed';
+          await releaseSocketLock(accountId);
           return;
         }
 
@@ -1295,7 +1478,8 @@ function publicAccount(a) {
     state: a.state,
     qr: a.qr,
     pairingCode: a.pairingCode,
-    manualTakeover: a.manualTakeover
+    manualTakeover: a.manualTakeover,
+    me: a.me ? { id: a.me.id, lid: a.me.lid } : null
   };
 }
 
@@ -1310,6 +1494,7 @@ function getStatus() {
     personalProfiles: true,
     viewOnceCapture: true,
     privateChatCooldownMinutes: 3,
+    instanceId,
     accounts: [...accounts.values()].map(publicAccount),
     uptimeSeconds: Math.floor(process.uptime()),
     startedAt: startedAt.toISOString()
@@ -1462,11 +1647,13 @@ app.delete('/api/accounts/:id', adminAuth, async (req, res) => {
 
   a.generation++;
   clearPairingTimer(a);
+  clearLockHeartbeat(a);
   if (a.sock) { try { a.sock.end(undefined); } catch (e) {} }
 
   await authCol.deleteMany({ accountId: id });
   await chatsCol.deleteMany({ accountId: id });
   await accountsCol.deleteOne({ _id: id });
+  await releaseSocketLock(id);
 
   accounts.delete(id);
   res.json({ success: true, message: 'Disconnected and removed.' });
@@ -1553,6 +1740,7 @@ app.delete('/api/view-once/:id', adminAuth, async (req, res) => {
 app.get('/health', (req, res) => {
   res.json({
     status: 'ok',
+    instanceId,
     mongoConnected,
     aiConnected,
     botPower,
@@ -1569,7 +1757,7 @@ app.get(['/', '/index.html'], (req, res) => {
 app.use((req, res) => res.status(404).json({ error: 'Route not found.' }));
 
 const server = app.listen(config.port, '0.0.0.0', () => {
-  log('SUCCESS', 'HTTP listening', config.port);
+  log('SUCCESS', 'HTTP listening', config.port, { instanceId });
 });
 
 async function startBot() {
@@ -1588,6 +1776,7 @@ async function startBot() {
     profilesCol = db.collection('person_communication_profiles');
     viewOnceCol = db.collection('view_once_media');
     rawMessagesCol = db.collection('raw_messages');
+    socketLocksCol = db.collection('socket_locks');
 
     await Promise.all([
       authCol.createIndex({ accountId: 1 }),
@@ -1596,7 +1785,8 @@ async function startBot() {
       messagesCol.createIndex({ accountId: 1, chatId: 1, createdAt: -1 }),
       profilesCol.createIndex({ accountId: 1, chatId: 1, senderJid: 1 }),
       viewOnceCol.createIndex({ accountId: 1, savedAt: -1 }),
-      viewOnceCol.createIndex({ savedAt: -1 })
+      viewOnceCol.createIndex({ savedAt: -1 }),
+      socketLocksCol.createIndex({ expiresAt: 1 })
     ]).catch(() => {});
 
     mongoConnected = true;
@@ -1654,6 +1844,7 @@ async function shutdown(signal) {
   for (const a of accounts.values()) {
     a.generation++;
     clearPairingTimer(a);
+    clearLockHeartbeat(a);
     if (a.reconnectTimer) {
       clearTimeout(a.reconnectTimer);
       a.reconnectTimer = null;
@@ -1663,6 +1854,8 @@ async function shutdown(signal) {
       a.sock = null;
     }
   }
+
+  await releaseAllSocketLocks();
 
   try {
     if (mongoConnected) await mongoClient.close();
