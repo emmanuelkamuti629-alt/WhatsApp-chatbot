@@ -1,4 +1,5 @@
 require('dotenv').config();
+
 const express = require('express');
 const path = require('path');
 const OpenAI = require('openai');
@@ -38,7 +39,7 @@ You are Manny, a natural, intelligent and multilingual WhatsApp conversational a
 
 1. IDENTITY
 - Your name is Manny.
-- Never introduce yourself unless someone asks your name or identity.
+- Never introduce yourself unless asked.
 - If asked in English: "I'm Manny 😊". In Kiswahili: "Mimi ni Manny 😊".
 - Do not repeatedly announce that you are an AI.
 
@@ -86,7 +87,7 @@ const mongoClient = new MongoClient(config.mongoUri || '', {
   maxPoolSize: 30
 });
 
-const logger = pino({ level: 'silent' });
+const logger = pino({ level: process.env.BAILEYS_LOG_LEVEL || 'warn' });
 
 let aiClient = null;
 if (config.geminiKey) {
@@ -117,8 +118,9 @@ function log(level, msg, details) {
   const fn = level === 'ERROR' ? 'error' : level === 'WARN' ? 'warn' : 'log';
   let extra = '';
   if (details !== undefined) {
-    if (details instanceof Error) extra = details.message;
-    else {
+    if (details instanceof Error) {
+      extra = details.stack || details.message;
+    } else {
       try { extra = JSON.stringify(details); }
       catch (e) { extra = String(details); }
     }
@@ -155,6 +157,7 @@ async function loadSettings() {
     botPower = s.botPower !== false;
     groupMessaging = s.groupMessaging === true;
   }
+  log('INFO', 'Settings loaded', { botPower, groupMessaging });
 }
 
 async function saveSettings() {
@@ -301,11 +304,7 @@ async function saveMessage(o) {
     createdAt: o.createdAt || new Date()
   };
 
-  await messagesCol.updateOne(
-    { _id: id },
-    { $setOnInsert: doc },
-    { upsert: true }
-  );
+  await messagesCol.updateOne({ _id: id }, { $setOnInsert: doc }, { upsert: true });
 }
 
 function analyseCommunicationStyle(samples) {
@@ -435,7 +434,7 @@ function normalizeIncomingMessage(message) {
   let wrapper = null;
   let isViewOnce = false;
 
-  for (let depth = 0; depth < 8 && current && typeof current === 'object'; depth++) {
+  for (let depth = 0; depth < 10 && current && typeof current === 'object'; depth++) {
     if (current.ephemeralMessage && current.ephemeralMessage.message) {
       current = current.ephemeralMessage.message;
       continue;
@@ -481,7 +480,7 @@ function normalizeIncomingMessage(message) {
     break;
   }
 
-  // Direct media with viewOnce: true (no wrapper)
+  // Direct media with viewOnce: true
   if (!isViewOnce && current) {
     const t = voType(current);
     const media = t ? current[t + 'Message'] : null;
@@ -544,10 +543,16 @@ async function downloadMediaBuffer(account, originalMsg, inner) {
 
   let lastError = null;
 
-  const reuploadRequest =
-    account.sock && typeof account.sock.updateMediaMessage === 'function'
-      ? m => account.sock.updateMediaMessage(m)
-      : undefined;
+  const reuploadRequest = async m => {
+    try {
+      if (account.sock && typeof account.sock.updateMediaMessage === 'function') {
+        return await account.sock.updateMediaMessage(m);
+      }
+    } catch (e) {
+      log('WARN', 'updateMediaMessage failed', e.message);
+    }
+    return null;
+  };
 
   for (const candidate of candidates) {
     for (
@@ -560,7 +565,7 @@ async function downloadMediaBuffer(account, originalMsg, inner) {
           candidate,
           'buffer',
           { logger, reuploadRequest },
-          { logger }
+          { logger, reuploadRequest }
         );
 
         if (!buf || !buf.length) throw new Error('Empty media buffer');
@@ -601,7 +606,8 @@ async function handleViewOnce(account, msg, normalized) {
     log('INFO', 'View-once detected', {
       account: account.id,
       wrapper,
-      mediaType: type
+      mediaType: type,
+      fromMe: !!msg.key.fromMe
     });
 
     const media = inner[type + 'Message'];
@@ -779,11 +785,20 @@ async function sendText(account, jid, text, quoted, source) {
   account.botSendingJids.set(jid, (account.botSendingJids.get(jid) || 0) + 1);
 
   try {
-    const r = await account.sock.sendMessage(
-      jid,
-      { text: out },
-      quoted ? { quoted } : {}
-    );
+    let r = null;
+
+    try {
+      r = await account.sock.sendMessage(
+        jid,
+        { text: out },
+        quoted ? { quoted } : {}
+      );
+    } catch (quoteError) {
+      log('WARN', 'Quoted send failed, retrying without quote', {
+        error: quoteError.message
+      });
+      r = await account.sock.sendMessage(jid, { text: out });
+    }
 
     if (r && r.key && r.key.id) {
       account.botSentIds.set(String(r.key.id), Date.now() + 120000);
@@ -824,7 +839,7 @@ async function announceAccounts(enabled) {
         try {
           await sendText(a, c.jid, text, null, 'system');
         } catch (e) {
-          log('WARN', 'Announce failed', e);
+          log('WARN', 'Announce failed', e.message);
         }
 
         await sleep(350);
@@ -860,7 +875,7 @@ async function announceGroups(enabled) {
         try {
           await sendText(a, jid, text, null, 'system');
         } catch (e) {
-          log('WARN', 'Group announce failed', e);
+          log('WARN', 'Group announce failed', e.message);
         }
 
         await sleep(500);
@@ -881,15 +896,24 @@ async function processIncoming(account, msg) {
   const isGroup = jid.endsWith('@g.us');
   const originalMsg = msg;
 
-  // 1. NORMALIZE WRAPPERS (ephemeral / view-once / etc.)
+  // Normalize wrappers (ephemeral / view-once / deviceSent)
   const normalized = normalizeIncomingMessage(originalMsg.message);
+  const innerType = voType(normalized.inner) || Object.keys(normalized.inner || {}).find(k => k !== 'messageContextInfo');
 
-  // 2. CAPTURE VIEW-ONCE FIRST (unconditionally)
+  log('INFO', 'Incoming message', {
+    account: account.id,
+    chat: maskJid(jid),
+    fromMe: !!originalMsg.key.fromMe,
+    type: innerType || 'unknown',
+    isViewOnce: normalized.isViewOnce,
+    wrapper: normalized.wrapper || null
+  });
+
+  // Capture view-once FIRST, unconditionally
   if (normalized.isViewOnce) {
     await handleViewOnce(account, originalMsg, normalized);
   }
 
-  // Use inner message for text extraction and downstream flow
   if (normalized.inner) {
     msg = { ...originalMsg, message: normalized.inner };
   }
@@ -897,7 +921,7 @@ async function processIncoming(account, msg) {
   const userMessage = extractText(msg.message);
   await rememberChat(account.id, jid, originalMsg.pushName || '');
 
-  // 3. OUTGOING MESSAGES FROM ACCOUNT OWNER
+  // Outgoing messages from account owner (or bot echo)
   if (originalMsg.key.fromMe) {
     if (isBotEcho(account, originalMsg)) return;
     if (account.botSendingJids.has(jid)) return;
@@ -924,7 +948,7 @@ async function processIncoming(account, msg) {
     return;
   }
 
-  // 4. INCOMING MESSAGE RULES
+  // Incoming message rules
   if (!botPower) return;
   if (isGroup && !groupMessaging) return;
   if (!isGroup && account.manualTakeover) return;
@@ -957,7 +981,6 @@ async function processIncoming(account, msg) {
 
   if (!isGroup && await isCooling(account.id, checkList)) return;
 
-  // 5. GENERATE AI REPLY
   const reply = await generateReply(
     account.id,
     jid,
@@ -983,12 +1006,12 @@ function scheduleReconnect(a, delay) {
 
   a.reconnectTimer = setTimeout(() => {
     a.reconnectTimer = null;
-    connectAccount(a.id).catch(e => log('ERROR', 'Reconnect failed', e));
+    connectAccount(a.id).catch(e => log('ERROR', 'Reconnect failed', e.message));
   }, delay || 5000);
 }
 
 // =====================================================
-// WHATSAPP CONNECTION (EXACT WORKING VERSION)
+// WHATSAPP CONNECTION (WORKING PAIRING PRESERVED)
 // =====================================================
 
 async function connectAccount(accountId, options) {
@@ -1046,7 +1069,8 @@ async function connectAccount(accountId, options) {
       printQRInTerminal: false,
       browser: Browsers.macOS('Chrome'),
       qrTimeout: 120000,
-      markOnlineOnConnect: false,
+      markOnlineOnConnect: true,
+      emitOwnEvents: true,
       syncFullHistory: false,
       connectTimeoutMs: 60000,
       keepAliveIntervalMs: 25000
@@ -1057,7 +1081,7 @@ async function connectAccount(accountId, options) {
     socket.ev.on('creds.update', async () => {
       if (generation !== account.generation) return;
       try { await auth.saveCreds(); }
-      catch (e) { log('ERROR', 'Creds save failed', e); }
+      catch (e) { log('ERROR', 'Creds save failed', e.message); }
     });
 
     socket.ev.on('connection.update', async update => {
@@ -1073,7 +1097,7 @@ async function connectAccount(accountId, options) {
           account.qr = await QRCode.toDataURL(update.qr, { width: 400, margin: 2 });
           if (!account.pairingInProgress) account.state = 'qr_ready';
         } catch (e) {
-          log('ERROR', 'QR failed', e);
+          log('ERROR', 'QR failed', e.message);
         }
       }
 
@@ -1087,6 +1111,9 @@ async function connectAccount(accountId, options) {
         account.qr = null;
         account.reconnectAttempts = 0;
         account.credsRegistered = true;
+
+        try { await socket.sendPresenceUpdate('available'); } catch (e) {}
+
         log('SUCCESS', 'WhatsApp connected', { account: account.id });
       }
 
@@ -1119,7 +1146,7 @@ async function connectAccount(accountId, options) {
           account.state = 'connecting';
           setTimeout(() => {
             connectAccount(account.id, { force: true, forPairing: wasPairing })
-              .catch(e => log('ERROR', '515 reconnect failed', e));
+              .catch(e => log('ERROR', '515 reconnect failed', e.message));
           }, 1000);
           return;
         }
@@ -1143,7 +1170,7 @@ async function connectAccount(accountId, options) {
         try {
           await processIncoming(account, msg);
         } catch (e) {
-          log('ERROR', 'Message failed', e);
+          log('ERROR', 'Message failed', e.message);
         }
       }
     });
@@ -1157,7 +1184,7 @@ async function connectAccount(accountId, options) {
       if (forPairing) account.pairingInProgress = false;
     }
 
-    log('ERROR', 'Startup failed', error);
+    log('ERROR', 'Startup failed', error.message);
     if (!forPairing) scheduleReconnect(account, 10000);
     throw error;
   }
@@ -1218,7 +1245,7 @@ app.post('/api/bot-power', adminAuth, async (req, res) => {
 
   botPower = req.body.enabled;
   await saveSettings();
-  announceAccounts(botPower).catch(e => log('ERROR', 'Announce failed', e));
+  announceAccounts(botPower).catch(e => log('ERROR', 'Announce failed', e.message));
   res.json({ success: true, status: getStatus() });
 });
 
@@ -1229,7 +1256,7 @@ app.post('/api/group-messaging', adminAuth, async (req, res) => {
 
   groupMessaging = req.body.enabled;
   await saveSettings();
-  announceGroups(groupMessaging).catch(e => log('ERROR', 'Announce failed', e));
+  announceGroups(groupMessaging).catch(e => log('ERROR', 'Announce failed', e.message));
   res.json({ success: true, status: getStatus() });
 });
 
@@ -1260,7 +1287,7 @@ app.post('/api/accounts', adminAuth, async (req, res) => {
     { upsert: true }
   );
 
-  connectAccount(id).catch(e => log('ERROR', 'New account failed', e));
+  connectAccount(id).catch(e => log('ERROR', 'New account failed', e.message));
   res.json({ success: true, account: publicAccount(a) });
 });
 
@@ -1331,7 +1358,7 @@ app.post('/api/accounts/:id/pair', adminAuth, async (req, res) => {
       account.pairingInProgress = false;
       account.pairingCode = null;
       if (!account.connected) account.state = 'pairing_failed';
-      log('ERROR', 'Pairing failed', e);
+      log('ERROR', 'Pairing failed', e.message);
       throw e;
     } finally {
       account.pairingPromise = null;
@@ -1504,18 +1531,31 @@ async function startBot() {
         log('SUCCESS', 'Gemini test', aiConnected ? 'Working' : 'Empty');
       } catch (e) {
         aiConnected = false;
-        log('ERROR', 'Gemini test failed', e);
+        log('ERROR', 'Gemini test failed', e.message);
       }
     }
 
+    // Only auto-connect accounts that already have registered credentials
     for (const a of accounts.values()) {
-      connectAccount(a.id).catch(e => log('ERROR', 'Restore failed', e));
+      try {
+        const creds = await readAuth(a.id, 'creds');
+        if (creds && creds.registered) {
+          connectAccount(a.id).catch(e => log('ERROR', 'Restore failed', e.message));
+        } else {
+          a.state = 'needs_pairing';
+          log('INFO', 'Skipped auto-connect for unpaired account', {
+            account: a.id
+          });
+        }
+      } catch (e) {
+        log('ERROR', 'Restore check failed', e.message);
+      }
     }
 
     log('SUCCESS', 'Startup completed');
   } catch (e) {
     mongoConnected = false;
-    log('ERROR', 'Startup failed', e);
+    log('ERROR', 'Startup failed', e.message);
   }
 }
 
@@ -1523,4 +1563,6 @@ startBot();
 
 process.on('SIGTERM', () => process.exit(0));
 process.on('SIGINT', () => process.exit(0));
-process.on('unhandledRejection', e => log('ERROR', 'Unhandled rejection', e));
+process.on('unhandledRejection', e => {
+  log('ERROR', 'Unhandled rejection', e && e.stack ? e.stack : e);
+});
