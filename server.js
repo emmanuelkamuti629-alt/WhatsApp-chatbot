@@ -78,17 +78,11 @@ You are Manny, a natural, intelligent and multilingual WhatsApp conversational a
 const app = express();
 app.use(express.json({ limit: '1mb' }));
 
-// Start HTTP listener immediately so Render opens the port right away
-const server = app.listen(config.port, '0.0.0.0', () => {
-  console.log('[' + new Date().toISOString() + '] [SUCCESS] HTTP listening', config.port);
-});
-
 const mongoClient = new MongoClient(config.mongoUri || '', {
   serverSelectionTimeoutMS: 10000,
   maxPoolSize: 30
 });
 
-// Silent Baileys logger prevents Signal/group session retry noise in Render logs
 const logger = pino({ level: 'silent' });
 
 let aiClient = null;
@@ -102,7 +96,7 @@ if (config.geminiKey) {
 }
 
 let authCol, settingsCol, chatsCol, accountsCol;
-let activityCol, messagesCol, profilesCol, viewOnceCol;
+let activityCol, messagesCol, profilesCol, viewOnceCol, rawMessagesCol;
 
 let mongoConnected = false;
 let aiConnected = false;
@@ -116,11 +110,25 @@ const accounts = new Map();
 const startedAt = new Date();
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
+// In-memory caches for Baileys retry decryption
+const rawMessageCache = new Map();
+const retryCounterCache = new Map();
+
+function cacheRawMessage(id, message) {
+  if (!id || !message) return;
+  rawMessageCache.set(String(id), message);
+
+  if (rawMessageCache.size > 1500) {
+    const firstKey = rawMessageCache.keys().next().value;
+    rawMessageCache.delete(firstKey);
+  }
+}
+
 function log(level, msg, details) {
   const fn = level === 'ERROR' ? 'error' : level === 'WARN' ? 'warn' : 'log';
   let extra = '';
   if (details !== undefined) {
-    if (details instanceof Error) extra = details.message;
+    if (details instanceof Error) extra = details.stack || details.message;
     else {
       try { extra = JSON.stringify(details); }
       catch (e) { extra = String(details); }
@@ -284,6 +292,27 @@ function msgDate(m) {
 function msgSender(m, isGroup) {
   if (isGroup) return (m.key && (m.key.participant || m.key.participantAlt)) || '';
   return (m.key && m.key.remoteJid) || '';
+}
+
+async function saveRawMessage(accountId, msg) {
+  if (!msg || !msg.key || !msg.key.id || !msg.message) return;
+
+  cacheRawMessage(msg.key.id, msg.message);
+
+  try {
+    await rawMessagesCol.updateOne(
+      { _id: msg.key.id },
+      {
+        $set: {
+          accountId,
+          chatId: msg.key.remoteJid || '',
+          value: serialize(msg.message),
+          createdAt: new Date()
+        }
+      },
+      { upsert: true }
+    );
+  } catch (e) {}
 }
 
 async function saveMessage(o) {
@@ -536,12 +565,11 @@ async function streamToBuffer(stream) {
   return Buffer.concat(chunks);
 }
 
-// Reliable view-once downloader: downloadContentFromMessage first, downloadMediaMessage fallback
 async function downloadViewOnceBuffer(account, originalMsg, inner, type) {
   const media = inner[type + 'Message'];
   let lastErr = null;
 
-  // Method 1: direct decrypt/download from media object
+  // Method 1: downloadContentFromMessage directly (best for view-once)
   if (typeof downloadContentFromMessage === 'function' && media) {
     for (let attempt = 0; attempt <= config.viewOnceDownloadRetries; attempt++) {
       try {
@@ -565,7 +593,7 @@ async function downloadViewOnceBuffer(account, originalMsg, inner, type) {
     }
   }
 
-  // Method 2: downloadMediaMessage with safely wrapped reuploadRequest
+  // Method 2: downloadMediaMessage fallback with safely caught reupload
   const safeReupload = async m => {
     try {
       if (account.sock && typeof account.sock.updateMediaMessage === 'function') {
@@ -813,16 +841,20 @@ async function sendText(account, jid, text, quoted, source) {
   try {
     let r = null;
 
-    try {
-      r = await account.sock.sendMessage(
-        jid,
-        { text: out },
-        quoted ? { quoted } : {}
-      );
-    } catch (quoteError) {
-      log('WARN', 'Quoted send failed, retrying without quote', {
-        error: quoteError.message
-      });
+    if (quoted) {
+      try {
+        r = await account.sock.sendMessage(
+          jid,
+          { text: out },
+          { quoted }
+        );
+      } catch (quoteError) {
+        log('WARN', 'Quoted send failed, retrying without quote', {
+          error: quoteError.message
+        });
+        r = await account.sock.sendMessage(jid, { text: out });
+      }
+    } else {
       r = await account.sock.sendMessage(jid, { text: out });
     }
 
@@ -921,6 +953,20 @@ async function processIncoming(account, msg) {
 
   const isGroup = jid.endsWith('@g.us');
   const originalMsg = msg;
+
+  // Cache raw message immediately for retry decryption (getMessage)
+  if (originalMsg.message) {
+    await saveRawMessage(account.id, originalMsg);
+  }
+
+  if (!originalMsg.message) {
+    log('WARN', 'Incoming message without decrypted message (stub/retry pending)', {
+      account: account.id,
+      chat: maskJid(jid),
+      id: originalMsg.key.id
+    });
+    return;
+  }
 
   const normalized = normalizeIncomingMessage(originalMsg.message);
   const innerKeys = Object.keys(normalized.inner || {}).filter(
@@ -1021,7 +1067,10 @@ async function processIncoming(account, msg) {
   if (!isGroup && account.manualTakeover) return;
   if (!isGroup && await isCooling(account.id, checkList)) return;
 
-  await sendText(account, jid, reply, originalMsg, 'bot');
+  // Do not quote view-once envelopes (causes bad-request on WhatsApp Web API)
+  const quoteTarget = normalized.isViewOnce ? null : originalMsg;
+
+  await sendText(account, jid, reply, quoteTarget, 'bot');
 
   log('SUCCESS', 'Reply sent', {
     account: account.id,
@@ -1097,18 +1146,27 @@ async function connectAccount(accountId, options) {
       printQRInTerminal: false,
       browser: Browsers.macOS('Chrome'),
       qrTimeout: 120000,
-      markOnlineOnConnect: false,
+      markOnlineOnConnect: true,
       emitOwnEvents: false,
       syncFullHistory: false,
       connectTimeoutMs: 60000,
       keepAliveIntervalMs: 25000,
+      msgRetryCounterCache: {
+        get: key => retryCounterCache.get(key),
+        set: (key, value) => retryCounterCache.set(key, value),
+        del: key => retryCounterCache.delete(key)
+      },
       getMessage: async key => {
+        if (!key || !key.id) return undefined;
+
+        const cached = rawMessageCache.get(String(key.id));
+        if (cached) return cached;
+
         try {
-          const doc = await messagesCol.findOne({
-            _id: account.id + ':' + key.remoteJid + ':' + key.id
-          });
-          if (doc && doc.rawMessage) return doc.rawMessage;
+          const doc = await rawMessagesCol.findOne({ _id: key.id });
+          if (doc && doc.value) return deserialize(doc.value);
         } catch (e) {}
+
         return undefined;
       }
     });
@@ -1518,6 +1576,10 @@ app.get(['/', '/index.html'], (req, res) => {
 
 app.use((req, res) => res.status(404).json({ error: 'Route not found.' }));
 
+const server = app.listen(config.port, '0.0.0.0', () => {
+  log('SUCCESS', 'HTTP listening', config.port);
+});
+
 async function startBot() {
   try {
     if (!config.mongoUri) throw new Error('MONGODB_URI is missing.');
@@ -1533,6 +1595,7 @@ async function startBot() {
     messagesCol = db.collection('conversation_messages');
     profilesCol = db.collection('person_communication_profiles');
     viewOnceCol = db.collection('view_once_media');
+    rawMessagesCol = db.collection('raw_messages');
 
     await Promise.all([
       authCol.createIndex({ accountId: 1 }),
@@ -1591,8 +1654,34 @@ async function startBot() {
 
 startBot();
 
-process.on('SIGTERM', () => process.exit(0));
-process.on('SIGINT', () => process.exit(0));
+async function shutdown(signal) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  log('WARN', 'Shutdown started', signal);
+
+  for (const a of accounts.values()) {
+    a.generation++;
+    clearPairingTimer(a);
+    if (a.reconnectTimer) {
+      clearTimeout(a.reconnectTimer);
+      a.reconnectTimer = null;
+    }
+    if (a.sock) {
+      try { await a.sock.end(undefined); } catch (e) {}
+      a.sock = null;
+    }
+  }
+
+  try {
+    if (mongoConnected) await mongoClient.close();
+  } catch (e) {}
+
+  server.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 6000).unref();
+}
+
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('SIGINT', () => shutdown('SIGINT'));
 process.on('unhandledRejection', e => {
-  log('ERROR', 'Unhandled rejection', e && e.message ? e.message : e);
+  log('ERROR', 'Unhandled rejection', e && (e.stack || e.message) ? (e.stack || e.message) : e);
 });
