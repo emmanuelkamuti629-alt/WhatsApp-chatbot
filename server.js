@@ -48,10 +48,10 @@ const config = {
   socketLockTtlMs: 35000,
   socketLockHeartbeatMs: 10000,
   socketLockTakeoverGraceMs: 3000,
-  decryptFailureThreshold: 5,
-  decryptFailureWindowMs: 180000,
   mediaAiMaxBytes: 6 * 1024 * 1024,
-  wipeWhatsAppOnBoot: String(process.env.WIPE_WHATSAPP_ON_BOOT || '').toLowerCase() === 'true',
+  // Defaults to true for the one-time boot_wipe_v2 wipe; marker prevents repeat wipes.
+  wipeWhatsAppOnBoot: String(process.env.WIPE_WHATSAPP_ON_BOOT ?? 'true').toLowerCase() !== 'false',
+  wipeMarkerId: 'boot_wipe_v2',
   statusEngagement: true,
   autoStickers: true,
   autoAudioStickers: true,
@@ -151,8 +151,6 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 const rawMessageCache = new Map();
 const retryCounterCache = new Map();
-const decryptFailures = new Map();
-const peerSessionClearCooldown = new Map();
 
 function cacheRawMessage(id, message) {
   if (!id || !message) return;
@@ -312,87 +310,57 @@ async function clearSignalSessions(accountId) {
   }
 }
 
-async function clearSignalSessionForJid(accountId, jid) {
-  if (!authCol || !jid) return 0;
-  const phone = String(jid).split('@')[0].split(':')[0].split('.')[0];
-  if (!phone || !/^\d+$/.test(phone)) return 0;
-
-  // Never clear the session with our own number — fromMe multi-device sync needs it.
-  try {
-    const creds = await readAuth(accountId, 'creds');
-    if (creds && creds.me) {
-      const myPn = String(creds.me.id || '').split(':')[0].split('@')[0];
-      const myLid = String(creds.me.lid || '').split(':')[0].split('@')[0];
-      if (phone === myPn || phone === myLid) {
-        log('INFO', 'Skipping signal session clear for own number', {
-          account: accountId,
-          jid: maskJid(jid)
-        });
-        return 0;
-      }
-    }
-  } catch (e) {}
-
-  // Cooldown: never clear the same peer's session more than once per 60s.
-  const cooldownKey = accountId + ':' + phone;
-  const lastClear = peerSessionClearCooldown.get(cooldownKey) || 0;
-  if (Date.now() - lastClear < 60000) return 0;
-
-  try {
-    const escaped = String(accountId).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const pattern = new RegExp(`^${escaped}:session-${phone}(?:[.@:]|$)`);
-    const result = await authCol.deleteMany({ _id: { $regex: pattern } });
-    if (result.deletedCount > 0) {
-      peerSessionClearCooldown.set(cooldownKey, Date.now());
-      log('INFO', 'Cleared signal session for peer', {
-        account: accountId,
-        jid: maskJid(jid),
-        deleted: result.deletedCount
-      });
-    }
-    return result.deletedCount;
-  } catch (e) {
-    return 0;
-  }
-}
-
 async function performBootWipe() {
-  if (!config.wipeWhatsAppOnBoot) return;
-
-  const marker = await settingsCol.findOne({ _id: 'boot_wipe_v1' });
-  if (marker) {
-    log('INFO', 'WIPE_WHATSAPP_ON_BOOT is set but wipe already completed previously; skipping');
+  if (!config.wipeWhatsAppOnBoot) {
+    log('INFO', 'WIPE_WHATSAPP_ON_BOOT is disabled; skipping boot wipe');
     return;
   }
 
-  log('WARN', 'WIPE_WHATSAPP_ON_BOOT=true — wiping WhatsApp auth/sessions from MongoDB (one-time)');
+  const marker = await settingsCol.findOne({ _id: config.wipeMarkerId });
+  if (marker) {
+    log('INFO', 'Boot wipe marker already exists; skipping repeat wipe', {
+      marker: config.wipeMarkerId,
+      doneAt: marker.doneAt
+    });
+    return;
+  }
+
+  log('WARN', 'Running one-time WhatsApp account wipe from MongoDB', {
+    marker: config.wipeMarkerId
+  });
 
   const authRes = await authCol.deleteMany({});
   const lockRes = await socketLocksCol.deleteMany({});
+  const activityRes = await activityCol.deleteMany({});
   const accRes = await accountsCol.updateMany(
     {},
     { $set: { manualTakeover: false, wipedAt: new Date() } }
   );
 
-  decryptFailures.clear();
-  peerSessionClearCooldown.clear();
+  botPower = true;
+  await saveSettings();
+
+  rawMessageCache.clear();
+  retryCounterCache.clear();
 
   await settingsCol.updateOne(
-    { _id: 'boot_wipe_v1' },
+    { _id: config.wipeMarkerId },
     {
       $set: {
         doneAt: new Date(),
         authDeleted: authRes.deletedCount,
         locksDeleted: lockRes.deletedCount,
+        activityDeleted: activityRes.deletedCount,
         accountsUpdated: accRes.modifiedCount
       }
     },
     { upsert: true }
   );
 
-  log('SUCCESS', 'Boot wipe completed', {
+  log('SUCCESS', 'Boot wipe completed. All WhatsApp accounts are now unpaired. Re-pair via /api/accounts/:id/pair or QR.', {
     authDeleted: authRes.deletedCount,
     locksDeleted: lockRes.deletedCount,
+    activityDeleted: activityRes.deletedCount,
     accountsUpdated: accRes.modifiedCount
   });
 }
@@ -2260,46 +2228,16 @@ async function processIncoming(account, msg) {
   }
 
   if (!originalMsg.message) {
-    const isFromMe = !!originalMsg.key.fromMe;
-
-    // Don't let fromMe sync stubs trigger per-peer session resets — they're often transient.
-    if (isFromMe) {
-      log('WARN', 'Undecryptable fromMe message (sync retry pending)', {
-        account: account.id,
-        chat: maskJid(jid),
-        id: originalMsg.key.id
-      });
-      return;
-    }
-
-    const failKey = account.id + ':' + jid;
-    const now = Date.now();
-    let entry = decryptFailures.get(failKey);
-    if (!entry || now - entry.firstAt > config.decryptFailureWindowMs) {
-      entry = { count: 0, firstAt: now };
-      decryptFailures.set(failKey, entry);
-    }
-    entry.count++;
-
+    // Let Baileys handle retry receipts internally via msgRetryCounterCache.
+    // Do NOT delete peer sessions here; that breaks multi-device sync and ratchets.
     log('WARN', 'Undecryptable message (stub/retry pending)', {
       account: account.id,
       chat: maskJid(jid),
       id: originalMsg.key.id,
-      failureCount: entry.count
+      fromMe: !!originalMsg.key.fromMe
     });
-
-    if (entry.count >= config.decryptFailureThreshold) {
-      log('WARN', 'Multiple decrypt failures - resetting signal session for peer', {
-        account: account.id,
-        chat: maskJid(jid)
-      });
-      await clearSignalSessionForJid(account.id, jid);
-      decryptFailures.delete(failKey);
-    }
     return;
   }
-
-  decryptFailures.delete(account.id + ':' + jid);
 
   const normalized = normalizeIncomingMessage(originalMsg.message);
   const inner = normalized.inner || {};
@@ -2529,10 +2467,7 @@ async function connectAccount(accountId, options) {
       account: accountId,
       previousOwner: lockInfo.previousOwner
     });
-    // Do NOT wipe signal sessions here.
-    // Sessions in DB were written by the previous instance and are still valid.
-    // Wiping them causes every queued message + fromMe sync to become a stub.
-    // Per-peer failure detection will clear only what is actually broken.
+    // Do NOT wipe signal sessions here. Sessions saved by previous instance are valid.
     await sleep(config.socketLockTakeoverGraceMs || 3000);
     if (shuttingDown) {
       account.connecting = false;
@@ -2600,37 +2535,6 @@ async function connectAccount(accountId, options) {
     });
 
     account.sock = socket;
-
-    const originalQuery = socket.query.bind(socket);
-    socket.query = async (node, timeoutMs) => {
-      try {
-        return await originalQuery(node, timeoutMs);
-      } catch (err) {
-        const msgText = String((err && err.message) || err);
-        const xmlns = node && node.attrs && node.attrs.xmlns;
-        const toJid = node && node.attrs && node.attrs.to;
-
-        if (msgText.includes('bad-request') && xmlns === 'encrypt') {
-          log('WARN', 'Ignored bad-request on encrypt query - resetting peer session', {
-            account: account.id,
-            to: maskJid(toJid)
-          });
-          if (toJid) {
-            await clearSignalSessionForJid(account.id, toJid).catch(() => {});
-          }
-          return {
-            tag: 'iq',
-            attrs: {
-              type: 'result',
-              id: (node && node.attrs && node.attrs.id) || '0',
-              from: (node && node.attrs && node.attrs.to) || ''
-            },
-            content: [{ tag: 'list', attrs: {}, content: [] }]
-          };
-        }
-        throw err;
-      }
-    };
 
     socket.ev.on('creds.update', async () => {
       if (generation !== account.generation) return;
@@ -2938,16 +2842,28 @@ app.post('/api/accounts/:id/reset-sessions', adminAuth, async (req, res) => {
     const a = accounts.get(id);
     if (!a) return res.status(404).json({ error: 'Account not found.' });
 
-    const deleted = await clearSignalSessions(id);
-
-    if (a.sock) {
-      try { await a.sock.end(undefined); } catch (e) {}
-      a.sock = null;
-      a.connected = false;
-    }
+    // Close socket first so in-memory Signal key cache is discarded, then clear sessions and reconnect.
     a.generation++;
-    a.state = 'reconnecting';
-    scheduleReconnect(a, 1500);
+    clearPairingTimer(a);
+    if (a.reconnectTimer) { clearTimeout(a.reconnectTimer); a.reconnectTimer = null; }
+    if (a.sock) { try { a.sock.end(undefined); } catch (e) {} a.sock = null; }
+    a.connected = false;
+    a.connecting = false;
+
+    const deleted = await clearSignalSessions(id);
+    rawMessageCache.clear();
+    retryCounterCache.clear();
+
+    await releaseSocketLock(id);
+    await clearLockHeartbeat(a);
+
+    const creds = await readAuth(id, 'creds');
+    if (creds && creds.registered) {
+      a.state = 'reconnecting';
+      scheduleReconnect(a, 1500);
+    } else {
+      a.state = 'needs_pairing';
+    }
 
     res.json({ success: true, deleted });
   } catch (e) {
@@ -2992,12 +2908,19 @@ app.post('/api/admin/wipe-whatsapp', adminAuth, async (req, res) => {
       const r = await authCol.deleteMany({ accountId: a.id });
       authDeleted += r.deletedCount;
       await releaseSocketLock(a.id);
+      await activityCol.deleteMany({ accountId: a.id });
 
       if (deleteRecords) {
         await chatsCol.deleteMany({ accountId: a.id });
         await accountsCol.deleteOne({ _id: a.id });
         recordsDeleted++;
         accounts.delete(a.id);
+      } else {
+        await accountsCol.updateOne(
+          { _id: a.id },
+          { $set: { manualTakeover: false, wipedAt: new Date() } },
+          { upsert: true }
+        );
       }
     }
 
@@ -3005,8 +2928,12 @@ app.post('/api/admin/wipe-whatsapp', adminAuth, async (req, res) => {
       const stray = await authCol.deleteMany({});
       authDeleted += stray.deletedCount;
       await socketLocksCol.deleteMany({});
-      decryptFailures.clear();
-      peerSessionClearCooldown.clear();
+      await activityCol.deleteMany({});
+      await accountsCol.updateMany({}, { $set: { manualTakeover: false } });
+      botPower = true;
+      await saveSettings();
+      rawMessageCache.clear();
+      retryCounterCache.clear();
     }
 
     log('WARN', 'Manual WhatsApp wipe completed', {
@@ -3034,7 +2961,6 @@ app.delete('/api/accounts/:id', adminAuth, async (req, res) => {
   await authCol.deleteMany({ accountId: id });
   await chatsCol.deleteMany({ accountId: id });
 
-  // Clean up view-once docs + GridFS blobs for this account
   try {
     const docs = await viewOnceCol.find({ accountId: id }).toArray();
     for (const d of docs) {
@@ -3252,7 +3178,7 @@ async function startBot() {
     }
 
     if (!botPower) {
-      log('WARN', 'botPower is OFF — the bot will receive messages but NOT reply. Enable via POST /api/bot-power {"enabled":true}');
+      log('WARN', 'botPower is OFF — enable via POST /api/bot-power {"enabled":true}');
     }
 
     for (const a of accounts.values()) {
