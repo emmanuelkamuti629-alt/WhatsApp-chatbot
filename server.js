@@ -6,7 +6,7 @@ const OpenAI = require('openai');
 const pino = require('pino');
 const QRCode = require('qrcode');
 const crypto = require('crypto');
-const { MongoClient } = require('mongodb');
+const { MongoClient, GridFSBucket } = require('mongodb');
 const { spawn } = require('child_process');
 const fs = require('fs');
 const os = require('os');
@@ -42,10 +42,14 @@ const config = {
   maxTokens: 320,
   temperature: 0.7,
   privateChatCooldown: 3 * 60 * 1000,
-  viewOnceMaxBytes: 25 * 1024 * 1024,
+  viewOnceMaxBytes: 50 * 1024 * 1024,
+  viewOnceInlineLimit: 10 * 1024 * 1024,
   viewOnceDownloadRetries: 2,
   socketLockTtlMs: 35000,
   socketLockHeartbeatMs: 10000,
+  socketLockTakeoverGraceMs: 3000,
+  decryptFailureThreshold: 3,
+  decryptFailureWindowMs: 120000,
   mediaAiMaxBytes: 6 * 1024 * 1024,
   statusEngagement: true,
   autoStickers: true,
@@ -130,6 +134,7 @@ if (config.geminiKey) {
 
 let authCol, settingsCol, chatsCol, accountsCol;
 let activityCol, messagesCol, profilesCol, viewOnceCol, rawMessagesCol, socketLocksCol, statusEngagementCol;
+let viewOnceBucket = null;
 
 let mongoConnected = false;
 let aiConnected = false;
@@ -145,6 +150,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 const rawMessageCache = new Map();
 const retryCounterCache = new Map();
+const decryptFailures = new Map();
 
 function cacheRawMessage(id, message) {
   if (!id || !message) return;
@@ -192,11 +198,17 @@ function adminAuth(req, res, next) {
 }
 
 async function acquireSocketLock(accountId) {
-  if (!socketLocksCol) return true;
+  if (!socketLocksCol) return { acquired: true, previousOwner: null, wasTakeover: false };
   const now = new Date();
   const expiresAt = new Date(Date.now() + config.socketLockTtlMs);
 
   try {
+    const existing = await socketLocksCol.findOne({ _id: accountId });
+    const previousOwner =
+      existing && existing.owner && existing.owner !== instanceId
+        ? existing.owner
+        : null;
+
     const result = await socketLocksCol.findOneAndUpdate(
       {
         _id: accountId,
@@ -214,11 +226,16 @@ async function acquireSocketLock(accountId) {
     );
 
     const doc = result && result.value ? result.value : result;
-    return !!(doc && doc.owner === instanceId);
+    const acquired = !!(doc && doc.owner === instanceId);
+    const wasTakeover = acquired && previousOwner !== null;
+
+    return { acquired, previousOwner, wasTakeover };
   } catch (e) {
-    if (e && e.code === 11000) return false;
+    if (e && e.code === 11000) {
+      return { acquired: false, previousOwner: null, wasTakeover: false };
+    }
     log('WARN', 'Socket lock acquire failed', e.message);
-    return false;
+    return { acquired: false, previousOwner: null, wasTakeover: false };
   }
 }
 
@@ -227,7 +244,7 @@ function startLockHeartbeat(account) {
   account.lockHeartbeat = setInterval(async () => {
     if (!socketLocksCol) return;
     try {
-      await socketLocksCol.updateOne(
+      const result = await socketLocksCol.updateOne(
         { _id: account.id, owner: instanceId },
         {
           $set: {
@@ -236,6 +253,22 @@ function startLockHeartbeat(account) {
           }
         }
       );
+
+      if (result.matchedCount === 0) {
+        log('ERROR', 'Lost socket lock - disconnecting to prevent duplicate session', {
+          account: account.id,
+          instance: instanceId
+        });
+        clearLockHeartbeat(account);
+        account.generation++;
+        account.connecting = false;
+        account.connected = false;
+        account.state = 'lock_lost';
+        if (account.sock) {
+          try { account.sock.end(undefined); } catch (e) {}
+          account.sock = null;
+        }
+      }
     } catch (e) {}
   }, config.socketLockHeartbeatMs);
   account.lockHeartbeat.unref?.();
@@ -258,6 +291,44 @@ async function releaseAllSocketLocks() {
   if (!socketLocksCol) return;
   try { await socketLocksCol.deleteMany({ owner: instanceId }); }
   catch (e) {}
+}
+
+async function clearSignalSessions(accountId) {
+  if (!authCol) return 0;
+  try {
+    const escaped = String(accountId).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const pattern = new RegExp(`^${escaped}:session-`);
+    const result = await authCol.deleteMany({ _id: { $regex: pattern } });
+    log('INFO', 'Cleared all signal sessions', {
+      account: accountId,
+      deleted: result.deletedCount
+    });
+    return result.deletedCount;
+  } catch (e) {
+    log('WARN', 'Failed to clear signal sessions', e.message);
+    return 0;
+  }
+}
+
+async function clearSignalSessionForJid(accountId, jid) {
+  if (!authCol || !jid) return 0;
+  const phone = String(jid).split('@')[0].split(':')[0].split('.')[0];
+  if (!phone || !/^\d+$/.test(phone)) return 0;
+  try {
+    const escaped = String(accountId).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const pattern = new RegExp(`^${escaped}:session-${phone}(?:[.@:]|$)`);
+    const result = await authCol.deleteMany({ _id: { $regex: pattern } });
+    if (result.deletedCount > 0) {
+      log('INFO', 'Cleared signal session for peer', {
+        account: accountId,
+        jid: maskJid(jid),
+        deleted: result.deletedCount
+      });
+    }
+    return result.deletedCount;
+  } catch (e) {
+    return 0;
+  }
 }
 
 async function loadSettings() {
@@ -744,6 +815,24 @@ async function downloadMediaSafe(account, originalMsg, inner, type) {
   throw lastErr || new Error(`${type} download failed`);
 }
 
+async function storeViewOnceMedia(docId, buf, mime, filename) {
+  if (buf.length <= config.viewOnceInlineLimit) {
+    return { inline: true, data: buf };
+  }
+  if (!viewOnceBucket) {
+    return { inline: true, data: buf };
+  }
+  const uploadStream = viewOnceBucket.openUploadStream(docId, {
+    metadata: { mime, filename: filename || docId, size: buf.length }
+  });
+  await new Promise((resolve, reject) => {
+    uploadStream.on('finish', resolve);
+    uploadStream.on('error', reject);
+    uploadStream.end(buf);
+  });
+  return { inline: false, gridfsId: uploadStream.id };
+}
+
 async function handleViewOnce(account, msg, normalized) {
   const inner = normalized.inner;
   const wrapper = normalized.wrapper || 'unknown';
@@ -800,11 +889,14 @@ async function handleViewOnce(account, msg, normalized) {
       caption,
       size: buf.length,
       sha256: crypto.createHash('sha256').update(buf).digest('hex'),
-      data: buf,
       messageTimestamp: msgDate(msg),
       savedAt: new Date(),
       createdAt: new Date()
     };
+
+    const stored = await storeViewOnceMedia(docId, buf, mime, fileName);
+    if (stored.inline) doc.data = stored.data;
+    else doc.gridfsId = stored.gridfsId;
 
     await viewOnceCol.updateOne({ _id: docId }, { $set: doc }, { upsert: true });
 
@@ -813,7 +905,8 @@ async function handleViewOnce(account, msg, normalized) {
       chat: maskJid(jid),
       sender: maskJid(senderJid),
       type,
-      bytes: buf.length
+      bytes: buf.length,
+      storage: stored.inline ? 'inline' : 'gridfs'
     });
   } catch (e) {
     log('ERROR', 'View-once failed', { account: account.id, error: e.message });
@@ -2101,14 +2194,35 @@ async function processIncoming(account, msg) {
   }
 
   if (!originalMsg.message) {
-    log('WARN', 'Incoming message without decrypted message (stub/retry pending)', {
+    const failKey = account.id + ':' + jid;
+    const now = Date.now();
+    let entry = decryptFailures.get(failKey);
+    if (!entry || now - entry.firstAt > config.decryptFailureWindowMs) {
+      entry = { count: 0, firstAt: now };
+      decryptFailures.set(failKey, entry);
+    }
+    entry.count++;
+
+    log('WARN', 'Undecryptable message (stub/retry pending)', {
       account: account.id,
       chat: maskJid(jid),
       id: originalMsg.key.id,
-      fromMe: !!originalMsg.key.fromMe
+      fromMe: !!originalMsg.key.fromMe,
+      failureCount: entry.count
     });
+
+    if (entry.count >= config.decryptFailureThreshold) {
+      log('WARN', 'Multiple decrypt failures - resetting signal session for peer', {
+        account: account.id,
+        chat: maskJid(jid)
+      });
+      await clearSignalSessionForJid(account.id, jid);
+      decryptFailures.delete(failKey);
+    }
     return;
   }
+
+  decryptFailures.delete(account.id + ':' + jid);
 
   const normalized = normalizeIncomingMessage(originalMsg.message);
   const inner = normalized.inner || {};
@@ -2270,7 +2384,6 @@ async function processIncoming(account, msg) {
     }
   }
 
-  // Plain text: if AI chose [VOICE_ONLY: ...] or [VOICE: ...], honor voice note
   if (isPlainText && audioDirective) {
     audioForcePtt = true;
     if (voiceOnly) replyText = null;
@@ -2323,14 +2436,30 @@ async function connectAccount(accountId, options) {
     account.reconnectTimer = null;
   }
 
-  const locked = await acquireSocketLock(accountId);
-  if (!locked) {
-    log('WARN', 'Socket lock held by another instance; waiting', { account: accountId });
+  const lockInfo = await acquireSocketLock(accountId);
+  if (!lockInfo.acquired) {
+    log('WARN', 'Socket lock held by another instance; waiting', {
+      account: accountId,
+      heldBy: lockInfo.previousOwner || 'unknown'
+    });
     scheduleReconnect(account, 4000);
     return;
   }
-
   startLockHeartbeat(account);
+
+  if (lockInfo.wasTakeover) {
+    log('WARN', 'Socket lock takeover - resetting signal sessions', {
+      account: accountId,
+      previousOwner: lockInfo.previousOwner
+    });
+    await clearSignalSessions(accountId);
+    await sleep(config.socketLockTakeoverGraceMs || 3000);
+    if (shuttingDown) {
+      account.connecting = false;
+      await releaseSocketLock(accountId);
+      return;
+    }
+  }
 
   const generation = ++account.generation;
   account.connecting = true;
@@ -2399,11 +2528,16 @@ async function connectAccount(accountId, options) {
       } catch (err) {
         const msgText = String((err && err.message) || err);
         const xmlns = node && node.attrs && node.attrs.xmlns;
+        const toJid = node && node.attrs && node.attrs.to;
+
         if (msgText.includes('bad-request') && xmlns === 'encrypt') {
-          log('WARN', 'Ignored bad-request on encrypt/retry query', {
+          log('WARN', 'Ignored bad-request on encrypt query - resetting peer session', {
             account: account.id,
-            to: maskJid(node && node.attrs && node.attrs.to)
+            to: maskJid(toJid)
           });
+          if (toJid) {
+            await clearSignalSessionForJid(account.id, toJid).catch(() => {});
+          }
           return {
             tag: 'iq',
             attrs: {
@@ -2568,6 +2702,7 @@ function getStatus() {
     conversationMemory: true,
     personalProfiles: true,
     viewOnceCapture: true,
+    viewOnceStorage: viewOnceBucket ? 'gridfs+inline' : 'inline-only',
     statusEngagement: config.statusEngagement,
     autoStickers: config.autoStickers,
     autoAudioStickers: config.autoAudioStickers,
@@ -2729,6 +2864,20 @@ app.delete('/api/accounts/:id', adminAuth, async (req, res) => {
 
   await authCol.deleteMany({ accountId: id });
   await chatsCol.deleteMany({ accountId: id });
+
+  // Clean up view-once docs + GridFS blobs for this account
+  try {
+    const docs = await viewOnceCol.find({ accountId: id }).toArray();
+    for (const d of docs) {
+      if (d.gridfsId && viewOnceBucket) {
+        try { await viewOnceBucket.delete(d.gridfsId); } catch (e) {}
+      }
+    }
+    await viewOnceCol.deleteMany({ accountId: id });
+  } catch (e) {
+    log('WARN', 'View-once cleanup failed', e.message);
+  }
+
   await accountsCol.deleteOne({ _id: id });
   await releaseSocketLock(id);
 
@@ -2784,9 +2933,22 @@ async function sendViewOnce(req, res, attach) {
     if (!d) return res.status(404).json({ error: 'Not found.' });
 
     let buf = null;
-    if (Buffer.isBuffer(d.data)) buf = d.data;
-    else if (d.data && d.data.buffer) buf = Buffer.from(d.data.buffer);
-    if (!buf) return res.status(500).json({ error: 'Corrupted.' });
+    if (d.gridfsId && viewOnceBucket) {
+      const chunks = [];
+      const dl = viewOnceBucket.openDownloadStream(d.gridfsId);
+      await new Promise((resolve, reject) => {
+        dl.on('data', c => chunks.push(c));
+        dl.on('end', resolve);
+        dl.on('error', reject);
+      });
+      buf = Buffer.concat(chunks);
+    } else if (Buffer.isBuffer(d.data)) {
+      buf = d.data;
+    } else if (d.data && d.data.buffer) {
+      buf = Buffer.from(d.data.buffer);
+    }
+
+    if (!buf) return res.status(500).json({ error: 'Media not found.' });
 
     res.setHeader('Content-Type', d.mimetype || 'application/octet-stream');
     const name = 'viewonce_' + d.messageId + '.' + d.extension;
@@ -2805,8 +2967,14 @@ app.get('/api/view-once/:id', adminAuth, (req, res) => sendViewOnce(req, res, fa
 app.get('/api/view-once/:id/download', adminAuth, (req, res) => sendViewOnce(req, res, true));
 
 app.delete('/api/view-once/:id', adminAuth, async (req, res) => {
-  const r = await viewOnceCol.deleteOne({ _id: String(req.params.id || '') });
-  if (!r.deletedCount) return res.status(404).json({ error: 'Not found.' });
+  const id = String(req.params.id || '');
+  const d = await viewOnceCol.findOne({ _id: id });
+  if (!d) return res.status(404).json({ error: 'Not found.' });
+
+  if (d.gridfsId && viewOnceBucket) {
+    try { await viewOnceBucket.delete(d.gridfsId); } catch (e) {}
+  }
+  await viewOnceCol.deleteOne({ _id: id });
   res.json({ success: true });
 });
 
@@ -2832,6 +3000,7 @@ app.get('/health', (req, res) => {
     aiConnected,
     botPower,
     groupMessaging,
+    viewOnceStorage: viewOnceBucket ? 'gridfs+inline' : 'inline-only',
     statusEngagement: config.statusEngagement,
     autoStickers: config.autoStickers,
     autoAudioStickers: config.autoAudioStickers,
@@ -2877,6 +3046,7 @@ async function startBot() {
     rawMessagesCol = db.collection('raw_messages');
     socketLocksCol = db.collection('socket_locks');
     statusEngagementCol = db.collection('status_engagement');
+    viewOnceBucket = new GridFSBucket(db, { bucketName: 'view_once_files' });
 
     await Promise.all([
       authCol.createIndex({ accountId: 1 }),
