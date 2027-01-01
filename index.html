@@ -1,1385 +1,243 @@
 <!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>NONCHALANT_Q Dashboard</title>
-
-<style>
-*{box-sizing:border-box}
-body{margin:0;padding:20px;font-family:Arial,sans-serif;background:#0b1120;color:#e5e7eb}
-.container{max-width:900px;margin:auto}
-h1{text-align:center;color:#38bdf8;margin-bottom:5px}
-.subtitle{text-align:center;color:#94a3b8;margin-bottom:25px}
-.card{background:#172033;border:1px solid #334155;border-radius:14px;padding:18px;margin-bottom:18px}
-h2{margin-top:0;font-size:20px;color:#38bdf8}
-label{display:block;margin:12px 0 7px;color:#cbd5e1}
-input,select,textarea{width:100%;padding:13px;border-radius:9px;border:1px solid #475569;background:#0f172a;color:white;outline:none;margin-bottom:10px;font-size:15px}
-button{padding:12px 16px;border:0;border-radius:8px;cursor:pointer;font-weight:bold;margin:5px 3px 5px 0}
-button:disabled{opacity:.5;cursor:not-allowed}
-.primary{background:#0284c7;color:white}
-.success{background:#16a34a;color:white}
-.danger{background:#dc2626;color:white}
-.secondary{background:#475569;color:white}
-.status{padding:12px;background:#0f172a;border-radius:9px;margin-top:10px;color:#cbd5e1;overflow-wrap:anywhere}
-.account{background:#0f172a;border:1px solid #334155;padding:14px;border-radius:10px;margin-bottom:12px}
-.account-name{font-weight:bold;font-size:17px;margin-bottom:8px}
-.online{color:#4ade80}
-.offline{color:#f87171}
-.muted{color:#94a3b8;font-size:13px}
-.switch-row{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:14px 0;border-bottom:1px solid #334155}
-.switch-row:last-child{border-bottom:none}
-.switch{position:relative;width:52px;height:28px;flex-shrink:0;margin:0}
-.switch input{display:none}
-.slider{position:absolute;inset:0;background:#475569;border-radius:30px;cursor:pointer;transition:.2s}
-.slider:before{content:"";position:absolute;height:20px;width:20px;left:4px;top:4px;background:white;border-radius:50%;transition:.2s}
-.switch input:checked+.slider{background:#16a34a}
-.switch input:checked+.slider:before{transform:translateX(24px)}
-.qr-area{text-align:center;margin-top:15px}
-.qr-area img{max-width:230px;width:100%;background:white;padding:10px;border-radius:8px}
-.hidden{display:none}
-.actions{display:flex;flex-wrap:wrap;gap:5px;margin-top:10px}
-.code{font-size:25px;font-weight:bold;letter-spacing:3px;color:#4ade80;text-align:center}
-@media(max-width:600px){
- body{padding:12px}
- .card{padding:15px}
+<html lang="en"><head><style>
+@font-face {
+  font-family: "Optimistic";
+  font-style: normal;
+  font-weight: 400 600;
+  font-display: swap;
+  src: url("/fonts/OptimisticAI_VF_Optimized.woff2") format("woff2");
 }
-
-/* ============ VIEW-ONCE STYLES ============ */
-.vo-filters{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-bottom:8px}
-@media(max-width:600px){.vo-filters{grid-template-columns:1fr}}
+@font-face {
+  font-family: "Optimistic Mono";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("/fonts/OptimisticMono_W_TextRegular.woff2") format("woff2");
+}
+:where(html) {
+  font-family: "Optimistic", system-ui, sans-serif;
+}
+:where(code, pre, kbd, samp) {
+  font-family: "Optimistic Mono", ui-monospace, monospace;
+}
+</style><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NONCHALANT_Q Dashboard</title>
+<style>
+*{box-sizing:border-box}body{margin:0;padding:20px;font-family:Arial,sans-serif;background:#0b1120;color:#e5e7eb}
+.container{max-width:900px;margin:auto}h1{text-align:center;color:#38bdf8;margin-bottom:5px}.subtitle{text-align:center;color:#94a3b8;margin-bottom:25px}
+.card{background:#172033;border:1px solid #334155;border-radius:14px;padding:18px;margin-bottom:18px}h2{margin-top:0;color:#38bdf8}
+label{display:block;margin:12px 0 7px;color:#cbd5e1}input,select,textarea{width:100%;padding:13px;border-radius:9px;border:1px solid #475569;background:#0f172a;color:#fff;margin-bottom:10px;font-size:15px}
+button{padding:12px 16px;border:0;border-radius:8px;cursor:pointer;font-weight:bold;margin:5px 3px 5px 0}button:disabled{opacity:.5}
+.primary{background:#0284c7;color:#fff}.success{background:#16a34a;color:#fff}.danger{background:#dc2626;color:#fff}.secondary{background:#475569;color:#fff}
+.status{padding:12px;background:#0f172a;border-radius:9px;margin-top:10px;color:#cbd5e1;overflow-wrap:anywhere}
+.account{background:#0f172a;border:1px solid #334155;padding:14px;border-radius:10px;margin-bottom:12px}.online{color:#4ade80}.offline{color:#f87171}.muted{color:#94a3b8;font-size:13px}
+.switch-row{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:14px 0;border-bottom:1px solid #334155}
+.switch{position:relative;width:52px;height:28px;flex-shrink:0}.switch input{display:none}.slider{position:absolute;inset:0;background:#475569;border-radius:30px;cursor:pointer}.slider:before{content:"";position:absolute;height:20px;width:20px;left:4px;top:4px;background:#fff;border-radius:50%;transition:.2s}.switch input:checked+.slider{background:#16a34a}.switch input:checked+.slider:before{transform:translateX(24px)}
+.hidden{display:none}.actions{display:flex;flex-wrap:wrap;gap:5px;margin-top:10px}.qr-area{text-align:center}.qr-area img{max-width:230px;width:100%;background:#fff;padding:10px;border-radius:8px}
+/* View-once */
+.vo-filters,.dm-filters{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-bottom:8px}@media(max-width:600px){.vo-filters,.dm-filters{grid-template-columns:1fr}body{padding:12px}}
 .vo-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px;margin-top:12px}
-.vo-item{position:relative;background:#0f172a;border:1px solid #334155;border-radius:10px;overflow:hidden;cursor:pointer;transition:.15s}
-.vo-item:hover{border-color:#38bdf8;transform:translateY(-2px)}
-.vo-thumb{width:100%;height:130px;display:flex;align-items:center;justify-content:center;background:#0f172a;color:#94a3b8;font-size:14px;overflow:hidden}
-.vo-thumb img,.vo-thumb video{width:100%;height:100%;object-fit:cover;display:block}
-.vo-thumb .vo-icon{font-size:36px}
-.vo-meta{padding:8px;font-size:12px;color:#cbd5e1;border-top:1px solid #334155}
-.vo-meta .vo-name{font-weight:bold;color:#e5e7eb;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.vo-meta .vo-sub{color:#94a3b8;font-size:11px;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.vo-type-badge{position:absolute;top:6px;left:6px;background:rgba(2,132,199,.9);color:white;font-size:10px;font-weight:bold;padding:3px 7px;border-radius:5px;text-transform:uppercase;letter-spacing:.5px}
-.vo-size-badge{position:absolute;top:6px;right:6px;background:rgba(15,23,42,.85);color:#cbd5e1;font-size:10px;padding:3px 6px;border-radius:5px}
-.vo-empty{text-align:center;padding:30px;color:#94a3b8;font-size:14px}
-.vo-count{margin-top:8px;color:#94a3b8;font-size:13px}
+.vo-item{position:relative;background:#0f172a;border:1px solid #334155;border-radius:10px;overflow:hidden;cursor:pointer}.vo-item:hover{border-color:#38bdf8}
+.vo-thumb{height:130px;display:flex;align-items:center;justify-content:center;font-size:36px;overflow:hidden}.vo-thumb img{width:100%;height:100%;object-fit:cover}
+.vo-meta{padding:8px;font-size:12px;border-top:1px solid #334155}.vo-name{font-weight:bold;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.vo-sub{color:#94a3b8;font-size:11px}
+.vo-type-badge{position:absolute;top:6px;left:6px;background:#0284c7;color:#fff;font-size:10px;font-weight:bold;padding:3px 7px;border-radius:5px;text-transform:uppercase}
+.vo-empty{text-align:center;padding:30px;color:#94a3b8}.vo-count{margin-top:8px;color:#94a3b8;font-size:13px}
+.vo-modal{position:fixed;inset:0;background:rgba(0,0,0,.85);z-index:9999;display:flex;align-items:center;justify-content:center;padding:20px}.vo-modal.hidden{display:none}
+.vo-modal-content{background:#172033;border-radius:14px;max-width:900px;width:100%;max-height:92vh;display:flex;flex-direction:column;overflow:hidden}
+.vo-modal-header,.vo-modal-footer{display:flex;justify-content:space-between;align-items:center;padding:14px 18px;border-bottom:1px solid #334155;gap:10px;flex-wrap:wrap}
+.vo-modal-body{padding:18px;overflow:auto;display:flex;align-items:center;justify-content:center;background:#0b1120;min-height:200px}
+.vo-modal-body img,.vo-modal-body video{max-width:100%;max-height:65vh;border-radius:8px}.vo-modal-body audio{width:100%}.vo-modal-body iframe{width:100%;height:65vh;background:#fff}
+/* Deleted messages */
+.dm-list{display:flex;flex-direction:column;gap:10px;margin-top:12px}
+.dm-item{background:#0f172a;border:1px solid #334155;border-left:4px solid #dc2626;border-radius:10px;padding:14px}
+.dm-head{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:8px}
+.dm-who{font-weight:bold;color:#fca5a5}.dm-time{color:#94a3b8;font-size:12px}
+.dm-text{background:#172033;border:1px solid #334155;border-radius:8px;padding:12px;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.5}
+.dm-meta{color:#94a3b8;font-size:12px;margin-top:8px;line-height:1.6}.dm-meta strong{color:#cbd5e1}
+.dm-badge{display:inline-block;background:#7f1d1d;color:#fecaca;font-size:10px;font-weight:bold;padding:3px 7px;border-radius:5px;text-transform:uppercase;margin-right:5px}
+.dm-badge.sent{background:#14532d;color:#bbf7d0}.dm-badge.group{background:#1e3a5f;color:#bfdbfe}
+</style></head><body><div class="container">
+<h1>NONCHALANT_Q</h1><p class="subtitle">WhatsApp AI Bot Control Dashboard</p>
 
-/* Modal viewer */
-.vo-modal{position:fixed;inset:0;background:rgba(0,0,0,.85);z-index:9999;display:flex;align-items:center;justify-content:center;padding:20px}
-.vo-modal.hidden{display:none}
-.vo-modal-content{background:#172033;border:1px solid #334155;border-radius:14px;max-width:900px;width:100%;max-height:92vh;overflow:hidden;display:flex;flex-direction:column}
-.vo-modal-header{display:flex;justify-content:space-between;align-items:center;padding:14px 18px;border-bottom:1px solid #334155}
-.vo-modal-title{font-weight:bold;color:#38bdf8;font-size:16px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-right:10px}
-.vo-modal-close{background:#dc2626;color:white;border:0;border-radius:6px;width:34px;height:34px;font-size:18px;cursor:pointer;flex-shrink:0;line-height:1}
-.vo-modal-body{padding:18px;overflow:auto;flex:1;display:flex;align-items:center;justify-content:center;min-height:200px;background:#0b1120}
-.vo-modal-body img{max-width:100%;max-height:65vh;border-radius:8px}
-.vo-modal-body video{max-width:100%;max-height:65vh;border-radius:8px;background:black}
-.vo-modal-body audio{width:100%}
-.vo-modal-body iframe{width:100%;height:65vh;border:1px solid #334155;border-radius:8px;background:white}
-.vo-modal-footer{padding:14px 18px;border-top:1px solid #334155;display:flex;flex-wrap:wrap;gap:8px;justify-content:space-between;align-items:center}
-.vo-modal-meta{font-size:13px;color:#94a3b8;line-height:1.6;flex:1;min-width:200px}
-.vo-modal-meta strong{color:#cbd5e1}
-.vo-modal-actions{display:flex;gap:6px;flex-wrap:wrap}
-</style>
-</head>
+<div class="card"><h2>Admin Authentication</h2><p class="muted">Enter ADMIN_CONTROL_TOKEN from Render. Leave blank if not set.</p>
+<label>Admin Token</label><input type="password" id="adminToken" placeholder="Enter your admin token">
+<button class="primary" onclick="saveToken()">SAVE TOKEN</button><button class="secondary" onclick="clearToken()">CLEAR TOKEN</button>
+<div id="tokenMessage" class="status">Enter your admin token.</div></div>
 
-<body>
-<div class="container">
+<div class="card"><h2>System Status</h2><div id="systemStatus" class="status">Waiting...</div><button class="secondary" onclick="loadStatus()">REFRESH STATUS</button></div>
 
-<h1>NONCHALANT_Q</h1>
-<p class="subtitle">WhatsApp AI Bot Control Dashboard</p>
+<div class="card"><h2>Bot Settings</h2>
+<div class="switch-row"><div><strong>Main Bot Power</strong><div class="muted">Manny automatic replies on/off.</div></div><label class="switch"><input type="checkbox" id="botPower" disabled><span class="slider"></span></label></div>
+<div class="switch-row"><div><strong>Group Messaging</strong><div class="muted">Allow replies in groups.</div></div><label class="switch"><input type="checkbox" id="groupMessaging" disabled><span class="slider"></span></label></div>
+<div id="settingsMessage" class="status">Settings will appear here.</div></div>
 
-<!-- ADMIN AUTHENTICATION -->
-<div class="card">
-<h2>Admin Authentication</h2>
-<p class="muted">Enter the exact ADMIN_CONTROL_TOKEN configured in your Render environment variables. If that variable is empty, leave this field blank.</p>
+<div class="card"><h2>Linked WhatsApp Accounts</h2><div id="accountsList">Waiting...</div></div>
 
-<label>Admin Token</label>
-<input type="password" id="adminToken" placeholder="Enter your admin token">
-
-<button class="primary" onclick="saveToken()">SAVE TOKEN</button>
-<button class="secondary" onclick="clearToken()">CLEAR TOKEN</button>
-
-<div id="tokenMessage" class="status">Enter your admin token to access dashboard controls.</div>
-</div>
-
-<!-- SYSTEM STATUS -->
-<div class="card">
-<h2>System Status</h2>
-<div id="systemStatus" class="status">Waiting for authentication...</div>
-<button class="secondary" onclick="loadStatus()">REFRESH STATUS</button>
-</div>
-
-<!-- BOT SETTINGS -->
-<div class="card">
-<h2>Bot Settings</h2>
-
-<div class="switch-row">
-<div>
-<strong>Main Bot Power</strong>
-<div class="muted">Turn Manny's automatic replies on or off.</div>
-</div>
-<label class="switch">
-<input type="checkbox" id="botPower" disabled>
-<span class="slider"></span>
-</label>
-</div>
-
-<div class="switch-row">
-<div>
-<strong>Group Messaging</strong>
-<div class="muted">Allow or block automatic replies in groups.</div>
-</div>
-<label class="switch">
-<input type="checkbox" id="groupMessaging" disabled>
-<span class="slider"></span>
-</label>
-</div>
-
-<div id="settingsMessage" class="status">Settings will appear here.</div>
-</div>
-
-<!-- LINKED ACCOUNTS -->
-<div class="card">
-<h2>Linked WhatsApp Accounts</h2>
-<p class="muted">View your WhatsApp accounts. Select an account to pair it or remove it.</p>
-<div id="accountsList">Waiting for authentication...</div>
-</div>
-
-<!-- ADD ACCOUNT -->
-<div class="card">
-<h2>Link Another WhatsApp Account</h2>
-
-<label>Account Name (Optional)</label>
-<input type="text" id="accountName" placeholder="e.g. Personal WhatsApp">
-
+<div class="card"><h2>Link Another WhatsApp Account</h2><label>Account Name</label><input id="accountName" placeholder="e.g. Personal WhatsApp">
 <button class="primary" id="createAccountBtn" onclick="createAccount()">LINK NEW ACCOUNT</button>
-
-<div id="pairingArea" class="hidden">
-
-<div id="pairingStatus" class="status">Preparing connection...</div>
-
-<div class="qr-area">
-<h3>Scan QR Code</h3>
-<img id="qrImage" class="hidden" alt="WhatsApp QR Code">
-</div>
-
-<label>Phone Number with Country Code</label>
-<input type="tel" id="pairPhone" placeholder="2547XXXXXXXX">
-
+<div id="pairingArea" class="hidden"><div id="pairingStatus" class="status">Preparing...</div>
+<div class="qr-area"><h3>Scan QR Code</h3><img id="qrImage" class="hidden"></div>
+<label>Phone Number with Country Code</label><input type="tel" id="pairPhone" placeholder="2547XXXXXXXX">
 <button class="success" id="pairButton" onclick="requestPairingCode()">GET PAIRING CODE</button>
+<div id="pairCode" class="status">Your pairing code will appear here.</div></div></div>
 
-<div id="pairCode" class="status">Your pairing code will appear here.</div>
+<div class="card"><h2>Manual Takeover</h2><p class="muted">Pause Manny private replies on selected account.</p>
+<label>Select Connected Account</label><select id="takeoverAccount"><option value="">Select connected account</option></select>
+<div class="switch-row"><div><strong>Admin Manual Takeover</strong><div class="muted" id="takeoverStateText">Select account.</div></div><label class="switch"><input type="checkbox" id="takeoverToggle" disabled><span class="slider"></span></label></div>
+<div id="takeoverResult" class="status">Select a connected account.</div></div>
 
+<div class="card"><h2>Send a Message</h2><label>Account</label><select id="sendAccount"><option value="">Select connected account</option></select>
+<label>Recipient Phone</label><input type="tel" id="recipientPhone" placeholder="2547XXXXXXXX">
+<label>Message</label><textarea id="messageText" rows="4"></textarea>
+<button class="primary" onclick="sendMessage()">SEND MESSAGE</button><div id="sendResult" class="status">Message status here.</div></div>
+
+<div class="card"><h2>View-Once Media</h2><p class="muted">Click an item to view, download or delete.</p>
+<div class="vo-filters"><select id="voAccountFilter"><option value="">All accounts</option></select>
+<select id="voTypeFilter"><option value="">All types</option><option value="image">Images</option><option value="video">Videos</option><option value="audio">Audio</option><option value="document">Documents</option></select>
+<select id="voChatFilter"><option value="">All chats</option></select></div>
+<div class="actions"><button class="secondary" onclick="loadViewOnce()">REFRESH</button><button class="secondary" onclick="clearViewOnceFilters()">CLEAR FILTERS</button></div>
+<div id="voStatus" class="status">Waiting...</div><div id="voCount" class="vo-count"></div><div id="voGrid" class="vo-grid"></div></div>
+
+<!-- NEW: DELETED MESSAGES -->
+<div class="card"><h2>🗑️ Deleted Messages</h2>
+<p class="muted">Messages people deleted, recovered by anti-delete. <strong>Sent back</strong> means the bot already sent the deleted message back to the person who deleted it.</p>
+<div class="dm-filters">
+<select id="dmAccountFilter"><option value="">All accounts</option></select>
+<select id="dmChatFilter"><option value="">All chats</option></select>
+<input id="dmSearch" placeholder="Search deleted text / name / number...">
 </div>
-</div>
-
-<!-- MANUAL TAKEOVER -->
-<div class="card">
-<h2>Manual Takeover</h2>
-<p class="muted">Turn ON to pause Manny's automatic replies to private chats on the selected WhatsApp account. Turn OFF to let Manny reply again immediately. Group replies are controlled separately.</p>
-
-<label>Select Connected WhatsApp Account</label>
-<select id="takeoverAccount">
-<option value="">Select connected account</option>
-</select>
-
-<div class="switch-row">
-<div>
-<strong>Admin Manual Takeover</strong>
-<div class="muted" id="takeoverStateText">Select a connected account.</div>
-</div>
-<label class="switch">
-<input type="checkbox" id="takeoverToggle" disabled>
-<span class="slider"></span>
-</label>
-</div>
-
-<div id="takeoverResult" class="status">Select a connected account to control takeover.</div>
-</div>
-
-<!-- SEND MESSAGE -->
-<div class="card">
-<h2>Send a Message</h2>
-
-<label>Select WhatsApp Account</label>
-<select id="sendAccount">
-<option value="">Select connected account</option>
-</select>
-
-<label>Recipient Phone Number</label>
-<input type="tel" id="recipientPhone" placeholder="2547XXXXXXXX">
-
-<label>Message</label>
-<textarea id="messageText" rows="4" placeholder="Type your message..."></textarea>
-
-<button class="primary" onclick="sendMessage()">SEND MESSAGE</button>
-<div id="sendResult" class="status">Message status will appear here.</div>
-</div>
-
-<!-- ===================================================== -->
-<!-- NEW: VIEW-ONCE MEDIA -->
-<!-- ===================================================== -->
-<div class="card">
-<h2>View-Once Media</h2>
-<p class="muted">Copies of view-once photos, videos, audio and documents received on your linked accounts. Click an item to view, download or delete it.</p>
-
-<div class="vo-filters">
-<select id="voAccountFilter">
-<option value="">All accounts</option>
-</select>
-<select id="voTypeFilter">
-<option value="">All types</option>
-<option value="image">Images</option>
-<option value="video">Videos</option>
-<option value="audio">Audio</option>
-<option value="document">Documents</option>
-</select>
-<select id="voChatFilter">
-<option value="">All chats</option>
-</select>
-</div>
-
-<div class="actions">
-<button class="secondary" onclick="loadViewOnce()">REFRESH</button>
-<button class="secondary" onclick="clearViewOnceFilters()">CLEAR FILTERS</button>
-</div>
-
-<div id="voStatus" class="status">Waiting for authentication...</div>
-<div id="voCount" class="vo-count"></div>
-<div id="voGrid" class="vo-grid"></div>
-</div>
+<div class="actions"><button class="secondary" onclick="loadDeleted()">REFRESH</button><button class="secondary" onclick="clearDeletedFilters()">CLEAR FILTERS</button></div>
+<div id="dmStatus" class="status">Waiting for authentication...</div>
+<div id="dmCount" class="vo-count"></div>
+<div id="dmList" class="dm-list"></div></div>
 
 </div>
 
-<!-- ===================================================== -->
-<!-- NEW: VIEW-ONCE MODAL VIEWER -->
-<!-- ===================================================== -->
-<div id="voModal" class="vo-modal hidden">
-<div class="vo-modal-content">
-<div class="vo-modal-header">
-<div class="vo-modal-title" id="voModalTitle">View-Once Media</div>
-<button class="vo-modal-close" onclick="closeViewOnceModal()">×</button>
-</div>
-
-<div class="vo-modal-body" id="voModalBody">
-<div class="vo-empty">Loading media...</div>
-</div>
-
-<div class="vo-modal-footer">
-<div class="vo-modal-meta" id="voModalMeta"></div>
-<div class="vo-modal-actions">
-<button class="success" id="voModalDownload">DOWNLOAD</button>
-<button class="danger" id="voModalDelete">DELETE</button>
-</div>
-</div>
-
-</div>
-</div>
+<div id="voModal" class="vo-modal hidden"><div class="vo-modal-content">
+<div class="vo-modal-header"><strong id="voModalTitle">View-Once</strong><button class="danger" onclick="closeViewOnceModal()">×</button></div>
+<div class="vo-modal-body" id="voModalBody"></div>
+<div class="vo-modal-footer"><div id="voModalMeta" class="muted"></div><div><button class="success" id="voModalDownload">DOWNLOAD</button><button class="danger" id="voModalDelete">DELETE</button></div></div>
+</div></div>
 
 <script>
-let adminToken = localStorage.getItem("nonchalant_admin_token") || "";
-let accounts = [];
-let pairingAccountId = null;
-let statusTimer = null;
+let adminToken=localStorage.getItem("nonchalant_admin_token")||"",accounts=[],pairingAccountId=null,viewOnceItems=[],deletedItems=[],viewOnceLoaded=false,deletedLoaded=false,voModalUrl=null;
+document.getElementById("adminToken").value=adminToken;
+const $=id=>document.getElementById(id),msg=(id,t)=>$(id).textContent=t,sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+function shortJid(j){if(!j)return"";const p=String(j).split("@");return p[0].length>8?p[0].slice(0,4)+"…"+p[0].slice(-4)+(p[1]?"@"+p[1]:""):j}
+function fmtDate(v){const d=new Date(v);return isNaN(d)?"":d.toLocaleString()}
+function humanBytes(b){if(b==null)return"";if(b<1024)return b+" B";if(b<1048576)return(b/1024).toFixed(1)+" KB";return(b/1048576).toFixed(2)+" MB"}
+async function api(url,opt={}){const h={"Content-Type":"application/json",...(opt.headers||{})};if(adminToken)h["x-admin-token"]=adminToken;const r=await fetch(url,{...opt,headers:h});const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(r.status===401?"Invalid admin token.":(d.error||"HTTP "+r.status));return d}
+async function apiBinary(url){const h={};if(adminToken)h["x-admin-token"]=adminToken;const r=await fetch(url,{headers:h});if(!r.ok)throw new Error("HTTP "+r.status);return r.blob()}
 
-// View-once state
-let viewOnceItems = [];
-let viewOnceModalItem = null;
-let viewOnceModalObjectUrl = null;
+function saveToken(){adminToken=$("adminToken").value.trim();adminToken?localStorage.setItem("nonchalant_admin_token",adminToken):localStorage.removeItem("nonchalant_admin_token");msg("tokenMessage","Checking...");viewOnceLoaded=false;deletedLoaded=false;loadStatus()}
+function clearToken(){adminToken="";localStorage.removeItem("nonchalant_admin_token");$("adminToken").value="";accounts=[];viewOnceItems=[];deletedItems=[];renderAccounts();populateSelectors();renderViewOnceGrid();renderDeleted();msg("tokenMessage","Token cleared.");msg("dmStatus","Authentication required.");msg("voStatus","Authentication required.")}
 
-document.getElementById("adminToken").value = adminToken;
-
-// ==================================================
-// API HELPER
-// ==================================================
-
-async function api(url, options = {}) {
-  const headers = {
-    "Content-Type": "application/json",
-    ...(options.headers || {})
-  };
-
-  if (adminToken) {
-    headers["x-admin-token"] = adminToken;
-  }
-
-  const response = await fetch(url, {
-    ...options,
-    headers
-  });
-
-  const data = await response.json().catch(() => ({}));
-
-  if (!response.ok) {
-    if (response.status === 401 || response.status === 403) {
-      throw new Error("Invalid admin token. Check the ADMIN_CONTROL_TOKEN in Render.");
-    }
-
-    throw new Error(data.error || "Request failed. HTTP " + response.status);
-  }
-
-  return data;
+function fillSelect(sel,items,placeholder,old){sel.innerHTML=`<option value="">${placeholder}</option>`;items.forEach(([v,t])=>{const o=document.createElement("option");o.value=v;o.textContent=t;sel.appendChild(o)});if([...sel.options].some(o=>o.value===old))sel.value=old}
+function populateSelectors(){
+ [$("sendAccount"),$("takeoverAccount")].forEach(s=>fillSelect(s,accounts.filter(a=>a.connected).map(a=>[a.id,a.label||a.id]),"Select connected account",s.value));
+ fillSelect($("voAccountFilter"),accounts.map(a=>[a.id,a.label||a.id]),"All accounts",$("voAccountFilter").value);
+ fillSelect($("dmAccountFilter"),accounts.map(a=>[a.id,a.label||a.id]),"All accounts",$("dmAccountFilter").value);
+ updateTakeoverDisplay();
 }
-
-/**
- * Fetch raw binary (for view-once media) with auth header.
- * Returns a Blob.
- */
-async function apiBinary(url) {
-  const headers = {};
-  if (adminToken) headers["x-admin-token"] = adminToken;
-
-  const response = await fetch(url, { headers });
-
-  if (!response.ok) {
-    if (response.status === 401 || response.status === 403) {
-      throw new Error("Invalid admin token.");
-    }
-    throw new Error("Failed to load media. HTTP " + response.status);
-  }
-
-  return response.blob();
-}
-
-function showMessage(id, message) {
-  document.getElementById(id).textContent = message;
-}
-
-function sleep(ms) {
-  return new Promise(resolve => setTimeout(resolve, ms));
-}
-
-function humanBytes(bytes) {
-  if (!bytes && bytes !== 0) return "";
-  if (bytes < 1024) return bytes + " B";
-  if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + " KB";
-  return (bytes / (1024 * 1024)).toFixed(2) + " MB";
-}
-
-function formatDate(value) {
-  try {
-    const date = new Date(value);
-    if (isNaN(date.getTime())) return "";
-    return date.toLocaleString();
-  } catch {
-    return "";
-  }
-}
-
-function shortJid(jid) {
-  if (!jid) return "";
-  const parts = String(jid).split("@");
-  const num = parts[0];
-  const suffix = parts[1] ? "@" + parts[1] : "";
-  if (num.length <= 8) return num + suffix;
-  return num.slice(0, 4) + "…" + num.slice(-4) + suffix;
-}
-
-// ==================================================
-// TOKEN MANAGEMENT
-// ==================================================
-
-function saveToken() {
-  const entered = document.getElementById("adminToken").value.trim();
-
-  adminToken = entered;
-
-  if (entered) {
-    localStorage.setItem("nonchalant_admin_token", entered);
-  } else {
-    localStorage.removeItem("nonchalant_admin_token");
-  }
-
-  showMessage("tokenMessage", "Token saved. Checking authentication...");
-  loadStatus();
-}
-
-function clearToken() {
-  adminToken = "";
-  localStorage.removeItem("nonchalant_admin_token");
-
-  document.getElementById("adminToken").value = "";
-
-  accounts = [];
-  renderAccounts();
-  populateAccountSelectors();
-
-  document.getElementById("botPower").disabled = true;
-  document.getElementById("groupMessaging").disabled = true;
-
-  document.getElementById("takeoverToggle").checked = false;
-  document.getElementById("takeoverToggle").disabled = true;
-  showMessage("takeoverStateText", "Select a connected account.");
-  showMessage("takeoverResult", "Select a connected account to control takeover.");
-
-  showMessage("tokenMessage", "Saved token cleared.");
-  showMessage("systemStatus", "Enter your admin token to continue.");
-  showMessage("accountsList", "Authentication required.");
-
-  // Reset view-once UI
-  viewOnceItems = [];
-  renderViewOnceGrid();
-  showMessage("voStatus", "Authentication required.");
-  document.getElementById("voCount").textContent = "";
-  document.getElementById("voAccountFilter").innerHTML = "<option value=''>All accounts</option>";
-  document.getElementById("voChatFilter").innerHTML = "<option value=''>All chats</option>";
-}
-
-// ==================================================
-// ACCOUNT SELECTORS
-// ==================================================
-
-function populateAccountSelectors() {
-  const selectors = [
-    document.getElementById("sendAccount"),
-    document.getElementById("takeoverAccount")
-  ];
-
-  selectors.forEach(select => {
-    const oldValue = select.value;
-
-    select.innerHTML = "";
-
-    const placeholder = document.createElement("option");
-    placeholder.value = "";
-    placeholder.textContent = "Select connected account";
-    select.appendChild(placeholder);
-
-    accounts.filter(account => account.connected).forEach(account => {
-      const option = document.createElement("option");
-      option.value = account.id;
-      option.textContent = account.label || account.id;
-      select.appendChild(option);
-    });
-
-    if ([...select.options].some(option => option.value === oldValue)) {
-      select.value = oldValue;
-    }
-  });
-
-  updateTakeoverDisplay();
-
-  // Populate view-once account filter (all accounts, not just connected,
-  // so old media from disconnected accounts is still visible).
-  const voSelect = document.getElementById("voAccountFilter");
-  const oldVoVal = voSelect.value;
-  voSelect.innerHTML = "<option value=''>All accounts</option>";
-  accounts.forEach(account => {
-    const option = document.createElement("option");
-    option.value = account.id;
-    option.textContent = account.label || account.id;
-    voSelect.appendChild(option);
-  });
-  if ([...voSelect.options].some(o => o.value === oldVoVal)) {
-    voSelect.value = oldVoVal;
-  }
-}
-
-// ==================================================
-// RENDER LINKED ACCOUNTS
-// ==================================================
-
-function renderAccounts() {
-  const container = document.getElementById("accountsList");
-  container.innerHTML = "";
-
-  if (!accounts.length) {
-    container.textContent = "No WhatsApp accounts found.";
-    return;
-  }
-
-  accounts.forEach(account => {
-    const div = document.createElement("div");
-    div.className = "account";
-
-    const name = document.createElement("div");
-    name.className = "account-name";
-    name.textContent = account.label || "WhatsApp Account";
-
-    const status = document.createElement("div");
-    status.className = account.connected ? "online" : "offline";
-    status.textContent = account.connected
-      ? "● CONNECTED"
-      : "● " + String(account.state || "DISCONNECTED").toUpperCase();
-
-    const id = document.createElement("div");
-    id.className = "muted";
-    id.textContent = "Account ID: " + account.id;
-
-    const actions = document.createElement("div");
-    actions.className = "actions";
-
-    const pairButton = document.createElement("button");
-    pairButton.className = "primary";
-    pairButton.textContent = "PAIR THIS ACCOUNT";
-    pairButton.onclick = () => selectAccountForPairing(account.id);
-
-    const removeButton = document.createElement("button");
-    removeButton.className = "danger";
-    removeButton.textContent = "REMOVE ACCOUNT";
-    removeButton.onclick = () => disconnectAccount(account.id);
-
-    actions.appendChild(pairButton);
-    actions.appendChild(removeButton);
-
-    div.appendChild(name);
-    div.appendChild(status);
-    div.appendChild(id);
-    div.appendChild(actions);
-
-    container.appendChild(div);
-  });
-}
-
-// ==================================================
-// MANUAL TAKEOVER DISPLAY
-// ==================================================
-
-function updateTakeoverDisplay() {
-  const select = document.getElementById("takeoverAccount");
-  const toggle = document.getElementById("takeoverToggle");
-  const text = document.getElementById("takeoverStateText");
-
-  const account = accounts.find(item =>
-    item.id === select.value && item.connected
-  );
-
-  if (!account) {
-    toggle.checked = false;
-    toggle.disabled = true;
-    text.textContent = "Select a connected account.";
-    return;
-  }
-
-  toggle.checked = Boolean(account.manualTakeover);
-  toggle.disabled = false;
-
-  text.textContent = account.manualTakeover
-    ? "ON — Manny is paused for private chats on this account."
-    : "OFF — Manny is replying to private chats on this account.";
-}
-
-// ==================================================
-// STATUS
-// ==================================================
-
-async function loadStatus() {
-  if (!adminToken) {
-    showMessage("systemStatus", "Enter your admin token above.");
-    showMessage("accountsList", "Authentication required.");
-    return;
-  }
-
-  try {
-    const data = await api("/api/status");
-
-    document.getElementById("botPower").checked = Boolean(data.botPower);
-    document.getElementById("groupMessaging").checked = Boolean(data.groupMessaging);
-
-    document.getElementById("botPower").disabled = false;
-    document.getElementById("groupMessaging").disabled = false;
-
-    showMessage("tokenMessage", "Admin authentication successful.");
-
-    showMessage(
-      "systemStatus",
-      "Server: Online | MongoDB: " +
-      (data.mongoConnected ? "Connected" : "Disconnected") +
-      " | Gemini: " +
-      (data.aiConnected ? "Connected" : "Not connected") +
-      " | Bot: " +
-      (data.botPower ? "ON" : "OFF") +
-      " | Group Messaging: " +
-      (data.groupMessaging ? "ON" : "OFF") +
-      " | View-Once Capture: " +
-      (data.viewOnceCapture ? "ON" : "OFF")
-    );
-
-    accounts = Array.isArray(data.accounts) ? data.accounts : [];
-
-    renderAccounts();
-    populateAccountSelectors();
-    updatePairingDisplay();
-    updateTakeoverDisplay();
-
-    // First-time load of view-once list once authenticated.
-    if (!viewOnceLoaded) {
-      viewOnceLoaded = true;
-      loadViewOnce();
-    }
-
-  } catch (error) {
-    showMessage("systemStatus", error.message);
-    showMessage("accountsList", "Unable to load accounts: " + error.message);
-
-    showMessage("tokenMessage", "Authentication failed. Check your token.");
-
-    document.getElementById("botPower").disabled = true;
-    document.getElementById("groupMessaging").disabled = true;
-    document.getElementById("takeoverToggle").disabled = true;
-  }
-}
-
-// ==================================================
-// PAIRING DISPLAY
-// ==================================================
-
-function updatePairingDisplay() {
-  if (!pairingAccountId) return;
-
-  const account = accounts.find(item => item.id === pairingAccountId);
-
-  if (!account) return;
-
-  if (account.connected) {
-    showMessage("pairingStatus", "WhatsApp account connected successfully.");
-
-    document.getElementById("qrImage").classList.add("hidden");
-
-    showMessage("pairCode", "Your WhatsApp account is connected.");
-
-    return;
-  }
-
-  showMessage(
-    "pairingStatus",
-    "Account status: " + String(account.state || "starting").toUpperCase()
-  );
-
-  if (account.qr) {
-    const qr = document.getElementById("qrImage");
-    qr.src = account.qr;
-    qr.classList.remove("hidden");
-  } else {
-    document.getElementById("qrImage").classList.add("hidden");
-  }
-
-  if (account.pairingCode) {
-    showMessage("pairCode", "PAIRING CODE: " + account.pairingCode);
-  }
-}
-
-// ==================================================
-// SELECT ACCOUNT FOR PAIRING
-// ==================================================
-
-function selectAccountForPairing(id) {
-  pairingAccountId = id;
-
-  document.getElementById("pairingArea").classList.remove("hidden");
-
-  showMessage("pairingStatus", "Selected account. Checking WhatsApp connection...");
-  showMessage("pairCode", "Enter your phone number and request a pairing code.");
-
-  updatePairingDisplay();
-
-  document.getElementById("pairingArea").scrollIntoView({
-    behavior: "smooth"
-  });
-}
-
-// ==================================================
-// CREATE ACCOUNT
-// ==================================================
-
-async function createAccount() {
-  const button = document.getElementById("createAccountBtn");
-  button.disabled = true;
-
-  try {
-    const label = document.getElementById("accountName").value.trim();
-
-    showMessage("systemStatus", "Creating WhatsApp account...");
-
-    const data = await api("/api/accounts", {
-      method: "POST",
-      body: JSON.stringify({ label })
-    });
-
-    pairingAccountId = data.account?.id;
-
-    if (!pairingAccountId) {
-      throw new Error("Server did not return the new account ID.");
-    }
-
-    document.getElementById("pairingArea").classList.remove("hidden");
-
-    showMessage(
-      "pairingStatus",
-      "Account created. Waiting for WhatsApp connection..."
-    );
-
-    showMessage("pairCode", "Enter your phone number to request a pairing code.");
-
-    await loadStatus();
-
-    document.getElementById("pairingArea").scrollIntoView({
-      behavior: "smooth"
-    });
-
-  } catch (error) {
-    showMessage("pairingStatus", error.message);
-    document.getElementById("pairingArea").classList.remove("hidden");
-  } finally {
-    button.disabled = false;
-  }
-}
-
-// ==================================================
-// REQUEST PAIRING CODE
-// ==================================================
-
-async function requestPairingCode() {
-  if (!pairingAccountId) {
-    showMessage("pairCode", "Select or create an account first.");
-    return;
-  }
-
-  const phone = document.getElementById("pairPhone").value.replace(/\D/g, "");
-
-  if (!/^\d{10,15}$/.test(phone)) {
-    showMessage("pairCode", "Enter a valid phone number with country code, e.g. 2547XXXXXXXX.");
-    return;
-  }
-
-  const button = document.getElementById("pairButton");
-  button.disabled = true;
-
-  try {
-    showMessage("pairCode", "Connecting to WhatsApp and requesting your code...");
-
-    let result = null;
-    let lastError = null;
-
-    for (let attempt = 1; attempt <= 15; attempt++) {
-      try {
-        result = await api(
-          "/api/accounts/" + encodeURIComponent(pairingAccountId) + "/pair",
-          {
-            method: "POST",
-            body: JSON.stringify({ phone })
-          }
-        );
-
-        break;
-
-      } catch (error) {
-        lastError = error;
-
-        const retryable =
-          /still starting|not ready|connection closed|timed out|connection is not open/i.test(error.message);
-
-        if (!retryable || attempt === 15) {
-          throw error;
-        }
-
-        showMessage(
-          "pairCode",
-          "WhatsApp is preparing the connection. Retrying... (" + attempt + "/15)"
-        );
-
-        await sleep(1000);
-      }
-    }
-
-    if (!result) {
-      throw lastError || new Error("Pairing code could not be generated.");
-    }
-
-    if (result.code) {
-      showMessage("pairCode", "PAIRING CODE: " + result.code);
-    } else if (result.pairingCode) {
-      showMessage("pairCode", "PAIRING CODE: " + result.pairingCode);
-    } else {
-      showMessage("pairCode", "The server did not return a pairing code. Please try again.");
-    }
-
-    await loadStatus();
-
-  } catch (error) {
-    showMessage("pairCode", error.message);
-  } finally {
-    button.disabled = false;
-  }
-}
-
-// ==================================================
-// BOT SETTINGS
-// ==================================================
-
-async function updateSetting(setting, enabled) {
-  try {
-    const endpoint = setting === "botPower"
-      ? "/api/bot-power"
-      : "/api/group-messaging";
-
-    await api(endpoint, {
-      method: "POST",
-      body: JSON.stringify({ enabled })
-    });
-
-    showMessage(
-      "settingsMessage",
-      setting + " successfully turned " + (enabled ? "ON" : "OFF")
-    );
-
-    await loadStatus();
-
-  } catch (error) {
-    showMessage("settingsMessage", error.message);
-    await loadStatus();
-  }
-}
-
-document.getElementById("botPower").addEventListener("change", event => {
-  updateSetting("botPower", event.target.checked);
-});
-
-document.getElementById("groupMessaging").addEventListener("change", event => {
-  updateSetting("groupMessaging", event.target.checked);
-});
-
-// ==================================================
-// MANUAL TAKEOVER CONTROL
-// ==================================================
-
-async function updateManualTakeover(enabled) {
-  const accountId = document.getElementById("takeoverAccount").value;
-  const toggle = document.getElementById("takeoverToggle");
-
-  if (!accountId) {
-    showMessage("takeoverResult", "Select a connected WhatsApp account.");
-    toggle.checked = false;
-    return;
-  }
-
-  toggle.disabled = true;
-
-  try {
-    showMessage(
-      "takeoverResult",
-      enabled
-        ? "Activating manual takeover..."
-        : "Releasing manual takeover. Manny will resume replying..."
-    );
-
-    const data = await api(
-      "/api/accounts/" + encodeURIComponent(accountId) + "/takeover",
-      {
-        method: "POST",
-        body: JSON.stringify({ enabled })
-      }
-    );
-
-    showMessage(
-      "takeoverResult",
-      data.message || "Manual takeover updated successfully."
-    );
-
-    await loadStatus();
-
-  } catch (error) {
-    showMessage("takeoverResult", error.message);
-    await loadStatus();
-  } finally {
-    updateTakeoverDisplay();
-  }
-}
-
-document.getElementById("takeoverAccount").addEventListener("change", () => {
-  updateTakeoverDisplay();
-});
-
-document.getElementById("takeoverToggle").addEventListener("change", event => {
-  updateManualTakeover(event.target.checked);
-});
-
-// ==================================================
-// REMOVE ACCOUNT
-// ==================================================
-
-async function disconnectAccount(id) {
-  if (!confirm(
-    "This will disconnect and REMOVE the account, including its saved WhatsApp authentication. You will need to pair it again. Continue?"
-  )) {
-    return;
-  }
-
-  try {
-    await api("/api/accounts/" + encodeURIComponent(id), {
-      method: "DELETE"
-    });
-
-    if (pairingAccountId === id) {
-      pairingAccountId = null;
-      document.getElementById("pairingArea").classList.add("hidden");
-    }
-
-    showMessage("systemStatus", "Account disconnected and removed.");
-
-    await loadStatus();
-    await loadViewOnce();
-
-  } catch (error) {
-    showMessage("systemStatus", error.message);
-  }
-}
-
-// ==================================================
-// SEND MANUAL MESSAGE
-// ==================================================
-
-async function sendMessage() {
-  const accountId = document.getElementById("sendAccount").value;
-  const phone = document.getElementById("recipientPhone").value.replace(/\D/g, "");
-  const message = document.getElementById("messageText").value.trim();
-
-  if (!accountId) {
-    showMessage("sendResult", "Select a connected WhatsApp account.");
-    return;
-  }
-
-  if (!/^\d{10,15}$/.test(phone)) {
-    showMessage("sendResult", "Enter a valid phone number with country code.");
-    return;
-  }
-
-  if (!message) {
-    showMessage("sendResult", "Enter a message first.");
-    return;
-  }
-
-  try {
-    showMessage("sendResult", "Sending message...");
-
-    const data = await api("/api/send", {
-      method: "POST",
-      body: JSON.stringify({
-        accountId,
-        to: phone,
-        message
-      })
-    });
-
-    showMessage("sendResult", data.message || "Message sent successfully.");
-
-    document.getElementById("messageText").value = "";
-
-  } catch (error) {
-    showMessage("sendResult", error.message);
-  }
-}
-
-// ==================================================
-// VIEW-ONCE GALLERY
-// ==================================================
-
-let viewOnceLoaded = false;
-
-function clearViewOnceFilters() {
-  document.getElementById("voAccountFilter").value = "";
-  document.getElementById("voTypeFilter").value = "";
-  document.getElementById("voChatFilter").value = "";
-  loadViewOnce();
-}
-
-async function loadViewOnce() {
-  if (!adminToken) {
-    showMessage("voStatus", "Enter your admin token above.");
-    return;
-  }
-
-  const accountId = document.getElementById("voAccountFilter").value;
-  const mediaType = document.getElementById("voTypeFilter").value;
-
-  const params = new URLSearchParams();
-  if (accountId) params.set("accountId", accountId);
-  if (mediaType) params.set("mediaType", mediaType);
-  params.set("limit", "100");
-
-  try {
-    showMessage("voStatus", "Loading view-once media...");
-
-    const data = await api("/api/view-once?" + params.toString());
-
-    viewOnceItems = Array.isArray(data.items) ? data.items : [];
-
-    renderViewOnceGrid();
-    populateChatFilter();
-
-    showMessage("voStatus", "View-once media loaded.");
-    document.getElementById("voCount").textContent =
-      viewOnceItems.length + " item(s)";
-
-  } catch (error) {
-    showMessage("voStatus", "Could not load view-once media: " + error.message);
-    viewOnceItems = [];
-    renderViewOnceGrid();
-    document.getElementById("voCount").textContent = "";
-  }
-}
-
-function populateChatFilter() {
-  const select = document.getElementById("voChatFilter");
-  const oldValue = select.value;
-
-  const chatSet = new Map();
-  viewOnceItems.forEach(item => {
-    if (item.chatId && !chatSet.has(item.chatId)) {
-      const label = item.isGroup
-        ? "Group: " + shortJid(item.chatId)
-        : shortJid(item.chatId);
-      chatSet.set(item.chatId, label);
-    }
-  });
-
-  select.innerHTML = "<option value=''>All chats</option>";
-
-  for (const [jid, label] of chatSet) {
-    const option = document.createElement("option");
-    option.value = jid;
-    option.textContent = label;
-    select.appendChild(option);
-  }
-
-  if ([...select.options].some(o => o.value === oldValue)) {
-    select.value = oldValue;
-  }
-}
-
-function renderViewOnceGrid() {
-  const grid = document.getElementById("voGrid");
-  grid.innerHTML = "";
-
-  const chatFilter = document.getElementById("voChatFilter").value;
-
-  const items = viewOnceItems.filter(item => {
-    if (chatFilter && item.chatId !== chatFilter) return false;
-    return true;
-  });
-
-  if (!items.length) {
-    const empty = document.createElement("div");
-    empty.className = "vo-empty";
-    empty.textContent = viewOnceItems.length
-      ? "No items match the selected chat."
-      : "No view-once media captured yet.";
-    grid.appendChild(empty);
-    return;
-  }
-
-  items.forEach(item => {
-    const card = document.createElement("div");
-    card.className = "vo-item";
-    card.onclick = () => openViewOnceModal(item);
-
-    const thumb = document.createElement("div");
-    thumb.className = "vo-thumb";
-
-    const badge = document.createElement("div");
-    badge.className = "vo-type-badge";
-    badge.textContent = item.mediaType || "file";
-
-    const sizeBadge = document.createElement("div");
-    sizeBadge.className = "vo-size-badge";
-    sizeBadge.textContent = humanBytes(item.size);
-
-    // Lazy thumbnail for images (fetched with auth header).
-    if (item.mediaType === "image") {
-      const placeholder = document.createElement("div");
-      placeholder.className = "vo-icon";
-      placeholder.textContent = "🖼️";
-      thumb.appendChild(placeholder);
-
-      // Async load thumbnail
-      apiBinary("/api/view-once/" + encodeURIComponent(item._id))
-        .then(blob => {
-          const img = document.createElement("img");
-          img.src = URL.createObjectURL(blob);
-          img.alt = item.filename || "view-once image";
-          img.onload = () => {
-            URL.revokeObjectURL(img.src);
-            // Note: we can't revoke immediately after load if we
-            // still want the image visible. Keep the URL alive;
-            // it's small and cleared on refresh.
-          };
-          thumb.innerHTML = "";
-          thumb.appendChild(img);
-          thumb.appendChild(badge);
-          thumb.appendChild(sizeBadge);
-        })
-        .catch(() => {
-          // Keep placeholder on error.
-        });
-
-    } else if (item.mediaType === "video") {
-      const placeholder = document.createElement("div");
-      placeholder.className = "vo-icon";
-      placeholder.textContent = "🎬";
-      thumb.appendChild(placeholder);
-
-    } else if (item.mediaType === "audio") {
-      const placeholder = document.createElement("div");
-      placeholder.className = "vo-icon";
-      placeholder.textContent = "🎵";
-      thumb.appendChild(placeholder);
-
-    } else {
-      const placeholder = document.createElement("div");
-      placeholder.className = "vo-icon";
-      placeholder.textContent = "📄";
-      thumb.appendChild(placeholder);
-    }
-
-    thumb.appendChild(badge);
-    thumb.appendChild(sizeBadge);
-
-    const meta = document.createElement("div");
-    meta.className = "vo-meta";
-
-    const name = document.createElement("div");
-    name.className = "vo-name";
-    name.textContent =
-      item.caption ||
-      item.filename ||
-      (item.mediaType ? item.mediaType + " message" : "View-once");
-
-    const sub = document.createElement("div");
-    sub.className = "vo-sub";
-    sub.textContent =
-      (item.senderName || shortJid(item.senderJid) || "Unknown") +
-      " · " + formatDate(item.savedAt);
-
-    meta.appendChild(name);
-    meta.appendChild(sub);
-
-    card.appendChild(thumb);
-    card.appendChild(meta);
-
-    grid.appendChild(card);
-  });
-}
-
-// ==================================================
-// VIEW-ONCE MODAL
-// ==================================================
-
-function openViewOnceModal(item) {
-  viewOnceModalItem = item;
-
-  const modal = document.getElementById("voModal");
-  const body = document.getElementById("voModalBody");
-  const title = document.getElementById("voModalTitle");
-  const meta = document.getElementById("voModalMeta");
-
-  modal.classList.remove("hidden");
-
-  title.textContent =
-    item.caption ||
-    item.filename ||
-    (item.mediaType ? item.mediaType + " view-once" : "View-Once Media");
-
-  body.innerHTML = "<div class='vo-empty'>Loading media...</div>";
-
-  meta.innerHTML = "";
-
-  const metaRows = [
-    ["Type", item.mediaType || "-"],
-    ["Sender", (item.senderName || shortJid(item.senderJid) || "-")],
-    ["Chat", shortJid(item.chatId) + (item.isGroup ? " (group)" : "")],
-    ["Size", humanBytes(item.size)],
-    ["Saved", formatDate(item.savedAt)],
-    ["Account", item.accountLabel || item.accountId || "-"]
-  ];
-
-  metaRows.forEach(([label, value]) => {
-    const row = document.createElement("div");
-    const strong = document.createElement("strong");
-    strong.textContent = label + ": ";
-    row.appendChild(strong);
-    row.appendChild(document.createTextNode(String(value)));
-    meta.appendChild(row);
-  });
-
-  document.getElementById("voModalDownload").onclick = () => {
-    downloadViewOnceItem(item);
-  };
-
-  document.getElementById("voModalDelete").onclick = () => {
-    deleteViewOnceItem(item);
-  };
-
-  // Load binary
-  apiBinary("/api/view-once/" + encodeURIComponent(item._id))
-    .then(blob => {
-      viewOnceModalObjectUrl = URL.createObjectURL(blob);
-
-      body.innerHTML = "";
-
-      if (item.mediaType === "image") {
-        const img = document.createElement("img");
-        img.src = viewOnceModalObjectUrl;
-        img.alt = item.filename || "view-once image";
-        body.appendChild(img);
-
-      } else if (item.mediaType === "video") {
-        const video = document.createElement("video");
-        video.src = viewOnceModalObjectUrl;
-        video.controls = true;
-        video.autoplay = true;
-        video.playsInline = true;
-        body.appendChild(video);
-
-      } else if (item.mediaType === "audio") {
-        const audio = document.createElement("audio");
-        audio.src = viewOnceModalObjectUrl;
-        audio.controls = true;
-        body.appendChild(audio);
-
-      } else {
-        // Document / unknown — embed as iframe if PDF, else offer download.
-        if (item.mimetype === "application/pdf") {
-          const iframe = document.createElement("iframe");
-          iframe.src = viewOnceModalObjectUrl;
-          body.appendChild(iframe);
-        } else {
-          const div = document.createElement("div");
-          div.className = "vo-empty";
-          div.textContent = "Preview not available for this file type. Use Download.";
-          body.appendChild(div);
-        }
-      }
-    })
-    .catch(error => {
-      body.innerHTML = "";
-      const div = document.createElement("div");
-      div.className = "vo-empty";
-      div.textContent = "Could not load media: " + error.message;
-      body.appendChild(div);
-    });
-}
-
-function closeViewOnceModal() {
-  document.getElementById("voModal").classList.add("hidden");
-
-  // Revoke object URL
-  if (viewOnceModalObjectUrl) {
-    URL.revokeObjectURL(viewOnceModalObjectUrl);
-    viewOnceModalObjectUrl = null;
-  }
-
-  // Pause video/audio if present
-  const body = document.getElementById("voModalBody");
-  const media = body.querySelector("video, audio");
-  if (media) {
-    try { media.pause(); } catch {}
-  }
-
-  body.innerHTML = "";
-  viewOnceModalItem = null;
-}
-
-// Close modal on backdrop click
-document.getElementById("voModal").addEventListener("click", event => {
-  if (event.target.id === "voModal") {
-    closeViewOnceModal();
-  }
-});
-
-// Close modal on Escape
-document.addEventListener("keydown", event => {
-  if (event.key === "Escape") {
-    const modal = document.getElementById("voModal");
-    if (!modal.classList.contains("hidden")) {
-      closeViewOnceModal();
-    }
-  }
-});
-
-// ==================================================
-// DOWNLOAD & DELETE
-// ==================================================
-
-function downloadViewOnceItem(item) {
-  if (!item || !item._id) return;
-
-  // Fetch with auth header, then trigger download via blob URL.
-  apiBinary("/api/view-once/" + encodeURIComponent(item._id) + "/download")
-    .then(blob => {
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = "viewonce_" + item.messageId + "." + (item.extension || "bin");
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-    })
-    .catch(error => {
-      alert("Download failed: " + error.message);
-    });
-}
-
-async function deleteViewOnceItem(item) {
-  if (!item || !item._id) return;
-
-  if (!confirm(
-    "Permanently delete this view-once media from MongoDB? This cannot be undone."
-  )) {
-    return;
-  }
-
-  try {
-    await api("/api/view-once/" + encodeURIComponent(item._id), {
-      method: "DELETE"
-    });
-
-    // Close modal if open for this item
-    if (viewOnceModalItem && viewOnceModalItem._id === item._id) {
-      closeViewOnceModal();
-    }
-
-    await loadViewOnce();
-
-  } catch (error) {
-    alert("Delete failed: " + error.message);
-  }
-}
-
-// ==================================================
-// FILTER LISTENERS
-// ==================================================
-
-document.getElementById("voAccountFilter").addEventListener("change", () => {
-  loadViewOnce();
-});
-
-document.getElementById("voTypeFilter").addEventListener("change", () => {
-  loadViewOnce();
-});
-
-document.getElementById("voChatFilter").addEventListener("change", () => {
-  renderViewOnceGrid();
-});
-
-// ==================================================
-// INITIAL LOAD AND AUTOMATIC REFRESH
-// ==================================================
-
-if (adminToken) {
-  loadStatus();
-} else {
-  showMessage("systemStatus", "Enter your admin token above.");
-  showMessage("accountsList", "Authentication required.");
-}
-
-if (statusTimer) clearInterval(statusTimer);
-
-statusTimer = setInterval(() => {
-  if (adminToken) {
-    loadStatus();
-  }
-}, 5000);
-
-</script>
-</body>
-</html>
+function renderAccounts(){const c=$("accountsList");c.innerHTML=accounts.length?"":"No accounts found.";
+ accounts.forEach(a=>{const d=document.createElement("div");d.className="account";
+ d.innerHTML=`<div><strong>${esc(a.label||"WhatsApp")}</strong></div><div class="${a.connected?"online":"offline"}">● ${a.connected?"CONNECTED":esc(String(a.state||"DISCONNECTED").toUpperCase())}</div><div class="muted">ID: ${esc(a.id)}</div>`;
+ const act=document.createElement("div");act.className="actions";
+ const p=document.createElement("button");p.className="primary";p.textContent="PAIR THIS ACCOUNT";p.onclick=()=>selectAccountForPairing(a.id);
+ const r=document.createElement("button");r.className="danger";r.textContent="REMOVE ACCOUNT";r.onclick=()=>disconnectAccount(a.id);
+ act.append(p,r);d.appendChild(act);c.appendChild(d)})}
+function updateTakeoverDisplay(){const a=accounts.find(x=>x.id===$("takeoverAccount").value&&x.connected),t=$("takeoverToggle");
+ if(!a){t.checked=false;t.disabled=true;msg("takeoverStateText","Select a connected account.");return}
+ t.checked=!!a.manualTakeover;t.disabled=false;msg("takeoverStateText",a.manualTakeover?"ON — Manny paused for private chats.":"OFF — Manny replying.")}
+
+async function loadStatus(){if(!adminToken){msg("systemStatus","Enter token above.");return}
+ try{const d=await api("/api/status");$("botPower").checked=!!d.botPower;$("groupMessaging").checked=!!d.groupMessaging;$("botPower").disabled=$("groupMessaging").disabled=false;
+ msg("tokenMessage","Admin authentication successful.");
+ msg("systemStatus",`Server: Online | MongoDB: ${d.mongoConnected?"Connected":"Disconnected"} | Gemini: ${d.aiConnected?"Connected":"Not connected"} | Bot: ${d.botPower?"ON":"OFF"} | Groups: ${d.groupMessaging?"ON":"OFF"} | View-Once: ${d.viewOnceCapture?"ON":"OFF"} | Anti-Delete Send-Back: ${d.antiDeleteSendBack?"ON":"OFF"}`);
+ accounts=d.accounts||[];renderAccounts();populateSelectors();updatePairingDisplay();
+ if(!viewOnceLoaded){viewOnceLoaded=true;loadViewOnce()}
+ if(!deletedLoaded){deletedLoaded=true;loadDeleted()}
+ }catch(e){msg("systemStatus",e.message);msg("tokenMessage","Authentication failed.")}}
+function updatePairingDisplay(){if(!pairingAccountId)return;const a=accounts.find(x=>x.id===pairingAccountId);if(!a)return;
+ if(a.connected){msg("pairingStatus","Connected successfully.");$("qrImage").classList.add("hidden");msg("pairCode","Account connected.");return}
+ msg("pairingStatus","Status: "+String(a.state||"starting").toUpperCase());
+ if(a.qr){$("qrImage").src=a.qr;$("qrImage").classList.remove("hidden")}else $("qrImage").classList.add("hidden");
+ if(a.pairingCode)msg("pairCode","PAIRING CODE: "+a.pairingCode)}
+function selectAccountForPairing(id){pairingAccountId=id;$("pairingArea").classList.remove("hidden");updatePairingDisplay();$("pairingArea").scrollIntoView({behavior:"smooth"})}
+async function createAccount(){try{const d=await api("/api/accounts",{method:"POST",body:JSON.stringify({label:$("accountName").value.trim()})});pairingAccountId=d.account.id;$("pairingArea").classList.remove("hidden");await loadStatus()}catch(e){alert(e.message)}}
+async function requestPairingCode(){const phone=$("pairPhone").value.replace(/\D/g,"");if(!pairingAccountId||!/^\d{10,15}$/.test(phone))return msg("pairCode","Select account + valid phone 2547XXXXXXXX.");
+ $("pairButton").disabled=true;try{for(let i=1;i<=15;i++){try{const r=await api("/api/accounts/"+encodeURIComponent(pairingAccountId)+"/pair",{method:"POST",body:JSON.stringify({phone})});msg("pairCode","PAIRING CODE: "+(r.code||r.pairingCode));break}catch(e){if(i===15||!/starting|not ready|closed|timed out/i.test(e.message))throw e;msg("pairCode","Preparing... "+i+"/15");await sleep(1000)}}await loadStatus()}catch(e){msg("pairCode",e.message)}finally{$("pairButton").disabled=false}}
+async function updateSetting(s,enabled){try{await api(s==="botPower"?"/api/bot-power":"/api/group-messaging",{method:"POST",body:JSON.stringify({enabled})});msg("settingsMessage",s+" "+(enabled?"ON":"OFF"));loadStatus()}catch(e){msg("settingsMessage",e.message);loadStatus()}}
+$("botPower").onchange=e=>updateSetting("botPower",e.target.checked);$("groupMessaging").onchange=e=>updateSetting("groupMessaging",e.target.checked);
+$("takeoverAccount").onchange=updateTakeoverDisplay;
+$("takeoverToggle").onchange=async e=>{const id=$("takeoverAccount").value;try{await api("/api/accounts/"+encodeURIComponent(id)+"/takeover",{method:"POST",body:JSON.stringify({enabled:e.target.checked})});msg("takeoverResult","Takeover updated.");loadStatus()}catch(err){msg("takeoverResult",err.message);loadStatus()}};
+async function disconnectAccount(id){if(!confirm("Remove this account and its auth?"))return;await api("/api/accounts/"+encodeURIComponent(id),{method:"DELETE"});loadStatus();loadViewOnce();loadDeleted()}
+async function sendMessage(){try{await api("/api/send",{method:"POST",body:JSON.stringify({accountId:$("sendAccount").value,to:$("recipientPhone").value.replace(/\D/g,""),message:$("messageText").value.trim()})});msg("sendResult","Message sent.");$("messageText").value=""}catch(e){msg("sendResult",e.message)}}
+
+/* View-once */
+function clearViewOnceFilters(){$("voAccountFilter").value=$("voTypeFilter").value=$("voChatFilter").value="";loadViewOnce()}
+async function loadViewOnce(){if(!adminToken)return msg("voStatus","Enter token.");
+ const p=new URLSearchParams({limit:"100"});if($("voAccountFilter").value)p.set("accountId",$("voAccountFilter").value);if($("voTypeFilter").value)p.set("mediaType",$("voTypeFilter").value);
+ try{msg("voStatus","Loading...");const d=await api("/api/view-once?"+p);viewOnceItems=d.items||[];populateVoChat();renderViewOnceGrid();msg("voStatus","Loaded.");msg("voCount",viewOnceItems.length+" item(s)")}catch(e){msg("voStatus",e.message)}}
+function populateVoChat(){const m=new Map();viewOnceItems.forEach(i=>i.chatId&&m.set(i.chatId,(i.isGroup?"Group: ":"")+shortJid(i.chatId)));fillSelect($("voChatFilter"),[...m],"All chats",$("voChatFilter").value)}
+function renderViewOnceGrid(){const g=$("voGrid");g.innerHTML="";const f=$("voChatFilter").value,items=viewOnceItems.filter(i=>!f||i.chatId===f);
+ if(!items.length){g.innerHTML='<div class="vo-empty">No view-once media yet.</div>';return}
+ items.forEach(item=>{const c=document.createElement("div");c.className="vo-item";c.onclick=()=>openViewOnceModal(item);
+ const icons={image:"🖼️",video:"🎬",audio:"🎵",document:"📄"};
+ c.innerHTML=`<div class="vo-thumb">${icons[item.mediaType]||"📄"}<span class="vo-type-badge">${esc(item.mediaType||"file")}</span></div><div class="vo-meta"><div class="vo-name">${esc(item.caption||item.filename||item.mediaType||"View-once")}</div><div class="vo-sub">${esc(item.senderName||shortJid(item.senderJid))} · ${fmtDate(item.savedAt)} · ${humanBytes(item.size)}</div></div>`;
+ if(item.mediaType==="image")apiBinary("/api/view-once/"+encodeURIComponent(item._id)).then(b=>{const img=document.createElement("img");img.src=URL.createObjectURL(b);const t=c.querySelector(".vo-thumb");t.innerHTML="";t.appendChild(img)}).catch(()=>{});
+ g.appendChild(c)})}
+async function openViewOnceModal(item){$("voModal").classList.remove("hidden");msg("voModalTitle",item.caption||item.filename||"View-Once");
+ $("voModalMeta").textContent=`${item.mediaType} · ${item.senderName||shortJid(item.senderJid)} · ${shortJid(item.chatId)} · ${humanBytes(item.size)} · ${fmtDate(item.savedAt)}`;
+ $("voModalBody").innerHTML='<div class="vo-empty">Loading...</div>';
+ $("voModalDownload").onclick=async()=>{const b=await apiBinary("/api/view-once/"+encodeURIComponent(item._id)+"/download");const a=document.createElement("a");a.href=URL.createObjectURL(b);a.download="viewonce_"+item.messageId+"."+(item.extension||"bin");a.click()};
+ $("voModalDelete").onclick=async()=>{if(confirm("Delete permanently?")){await api("/api/view-once/"+encodeURIComponent(item._id),{method:"DELETE"});closeViewOnceModal();loadViewOnce()}};
+ try{const b=await apiBinary("/api/view-once/"+encodeURIComponent(item._id));voModalUrl=URL.createObjectURL(b);const body=$("voModalBody");body.innerHTML="";
+ const el=document.createElement(item.mediaType==="image"?"img":item.mediaType==="video"?"video":item.mediaType==="audio"?"audio":item.mimetype==="application/pdf"?"iframe":"div");
+ if(el.tagName==="DIV")el.textContent="Preview not available. Use Download.";else{el.src=voModalUrl;el.controls=true;el.autoplay=item.mediaType==="video"}body.appendChild(el)}catch(e){$("voModalBody").textContent=e.message}}
+function closeViewOnceModal(){$("voModal").classList.add("hidden");if(voModalUrl)URL.revokeObjectURL(voModalUrl);$("voModalBody").innerHTML=""}
+$("voModal").onclick=e=>{if(e.target.id==="voModal")closeViewOnceModal()};
+$("voAccountFilter").onchange=loadViewOnce;$("voTypeFilter").onchange=loadViewOnce;$("voChatFilter").onchange=renderViewOnceGrid;
+
+/* ===== DELETED MESSAGES ===== */
+function clearDeletedFilters(){$("dmAccountFilter").value=$("dmChatFilter").value=$("dmSearch").value="";loadDeleted()}
+async function loadDeleted(){if(!adminToken)return msg("dmStatus","Enter token above.");
+ try{msg("dmStatus","Loading deleted messages...");const d=await api("/api/deleted-messages?limit=200");deletedItems=d.items||[];
+ populateDmChat();renderDeleted();msg("dmStatus","Deleted messages loaded. Auto-refreshes every 15s.")}
+ catch(e){msg("dmStatus","Could not load: "+e.message+" (make sure server.js has /api/deleted-messages)");deletedItems=[];renderDeleted()}}
+function populateDmChat(){const m=new Map();deletedItems.forEach(i=>i.chatId&&m.set(i.chatId,(i.isGroup?"Group: ":"")+shortJid(i.chatId)));fillSelect($("dmChatFilter"),[...m],"All chats",$("dmChatFilter").value)}
+function renderDeleted(){const list=$("dmList");list.innerHTML="";
+ const acc=$("dmAccountFilter").value,chat=$("dmChatFilter").value,q=$("dmSearch").value.trim().toLowerCase();
+ const items=deletedItems.filter(i=>{
+   if(acc&&i.accountId!==acc)return false;
+   if(chat&&i.chatId!==chat)return false;
+   if(q&&!JSON.stringify(i).toLowerCase().includes(q))return false;
+   return true});
+ msg("dmCount",items.length+" deleted message(s)"+(items.length!==deletedItems.length?" (filtered from "+deletedItems.length+")":""));
+ if(!items.length){list.innerHTML='<div class="vo-empty">No deleted messages captured yet.<br>When someone deletes a message, it will appear here.</div>';return}
+ items.forEach(item=>{const d=document.createElement("div");d.className="dm-item";
+  d.innerHTML=`
+   <div class="dm-head"><div><span class="dm-badge">Deleted</span>${item.isGroup?'<span class="dm-badge group">Group</span>':'<span class="dm-badge group">Private</span>'}${item.sentBack?'<span class="dm-badge sent">✓ Sent back</span>':''}
+   <div class="dm-who">${esc(item.deletedByName||"Unknown")} <span class="muted">(${esc(shortJid(item.deletedByJid))})</span></div></div>
+   <div class="dm-time">${fmtDate(item.deletedAt||item.recordedAt)}</div></div>
+   <div class="dm-text">${esc(item.originalText||"[Unknown message]")}</div>
+   <div class="dm-meta">
+     <strong>Chat:</strong> ${esc(shortJid(item.chatId))} &nbsp; <strong>Type:</strong> ${esc(item.originalType||"text")}<br>
+     <strong>Original sender:</strong> ${esc(item.originalSenderName||shortJid(item.originalSenderJid)||"-")}
+     ${item.originalTimestamp?` &nbsp; <strong>Sent:</strong> ${fmtDate(item.originalTimestamp)}`:""}<br>
+     <strong>Account:</strong> ${esc(item.accountLabel||item.accountId||"-")}
+     ${item.sentBack?` &nbsp; <strong>Sent back to:</strong> ${esc(shortJid(item.sentBackTo))}`:""}
+   </div>`;
+  const act=document.createElement("div");act.className="actions";
+  const copy=document.createElement("button");copy.className="secondary";copy.textContent="COPY TEXT";
+  copy.onclick=()=>navigator.clipboard.writeText(item.originalText||"").then(()=>copy.textContent="COPIED ✓");
+  const del=document.createElement("button");del.className="danger";del.textContent="DELETE RECORD";
+  del.onclick=async()=>{if(!confirm("Delete this record from dashboard?"))return;try{await api("/api/deleted-messages/"+encodeURIComponent(item._id),{method:"DELETE"});loadDeleted()}catch(e){alert(e.message)}};
+  act.append(copy,del);d.appendChild(act);list.appendChild(d)})}
+$("dmAccountFilter").onchange=renderDeleted;$("dmChatFilter").onchange=renderDeleted;$("dmSearch").oninput=renderDeleted;
+
+if(adminToken)loadStatus();
+setInterval(()=>{if(adminToken)loadStatus()},5000);
+setInterval(()=>{if(adminToken)loadDeleted()},15000);
+</script><script>(function(){var loc=location.href.replace(/#.*$/,"");var ATTR_NAMES=["data-product-id","data-productid","data-product_id","product-id","productid","product_id","data-source-entity-id","source-entity-id","source_entity_id","data-product","data-metadata","data-meta"];var DATASET_KEYS=["productId","productid","product_id","sourceEntityId","sourceentityid","source_entity_id","product","metadata","meta"];function readProductId(value){if(typeof value!=="string"||value.length===0)return null;if(/^[0-9]{6,}$/.test(value))return value;var match=value.match(/(?:product(?:_|-)?id|source(?:_|-)?entity(?:_|-)?id)["'=:\s]+([0-9]{6,})/i);return match?match[1]:null}function extractProductId(start){for(var node=start;node&&node!==document.body;node=node.parentElement){for(var i=0;i<ATTR_NAMES.length;i++){var attrValue=node.getAttribute&&node.getAttribute(ATTR_NAMES[i]);var attrProductId=readProductId(attrValue);if(attrProductId)return attrProductId}var dataset=node.dataset||null;if(dataset){for(var j=0;j<DATASET_KEYS.length;j++){var dataValue=dataset[DATASET_KEYS[j]];var dataProductId=readProductId(dataValue);if(dataProductId)return dataProductId}}}return null}function isInlineMediaSlotElement(node){return !!(node&&node.getAttribute&&node.getAttribute("data-clippy-inline-media-slot")!==null)}function findInlineMediaSlot(start){for(var node=start;node&&node!==document.body;node=node.parentElement){if(isInlineMediaSlotElement(node))return node}return null}function readInlineMediaUrl(node){if(!node)return null;return node.getAttribute&&((node.getAttribute("data-clippy-inline-media-url")||node.getAttribute("data-url")||node.getAttribute("data_url")))||node.href||null}function stripHash(url){return String(url).replace(/#.*$/,"")}function urlsMatch(a,b){if(!a||!b)return false;try{return stripHash(new URL(a,loc).href)===stripHash(new URL(b,loc).href)}catch(_){return stripHash(a)===stripHash(b)}}function isFirstPartyReelUrl(value){try{var url=new URL(value,loc);if(url.protocol!=="https:")return false;var host=url.hostname.toLowerCase();var supported=host==="instagram.com"||host.endsWith(".instagram.com")||host==="facebook.com"||host.endsWith(".facebook.com");return supported&&/\/reels?\//i.test(url.pathname)}catch(_){return false}}function isInlineMediaUrlClick(node,href){var slot=findInlineMediaSlot(node);if(!slot)return false;var slotUrl=readInlineMediaUrl(slot);if(slotUrl)return urlsMatch(href,slotUrl);return isFirstPartyReelUrl(href)}function findDataHref(start){for(var node=start;node&&node!==document.body;node=node.parentElement){if(node.getAttribute){var href=node.getAttribute("data-href")||node.getAttribute("data-url");if(href)return{href:href,node:node}}}return null}var nativeOpen=window.open;window.open=function(url){if(parent!==window&&typeof url==="string"&&/^https?:\/\//.test(url)){if(navigator.userActivation&&navigator.userActivation.isActive)parent.postMessage({type:"ecto:usercontent-link-click",href:url},"*");return null}return nativeOpen?nativeOpen.apply(window,arguments):null};document.addEventListener("click",function(e){var target=e.target instanceof Element?e.target:null;if(!target)return;if(parent===window)return;var a=target.closest?target.closest("a[href]"):null;if(a&&a.href&&/^https?:\/\//.test(a.href)&&a.href.replace(/#.*$/,"")!==loc){if(isInlineMediaUrlClick(a,a.href))return;var productId=extractProductId(target)||extractProductId(a);if(productId){e.preventDefault();parent.postMessage({type:"ecto-artifact-link-click",productId:productId},"*");return}e.preventDefault();parent.postMessage({type:"ecto:usercontent-link-click",href:a.href},"*");return}var dataHref=findDataHref(target);if(dataHref&&/^https?:\/\//.test(dataHref.href)&&dataHref.href.replace(/#.*$/,"")!==loc){if(isInlineMediaUrlClick(dataHref.node,dataHref.href))return;e.preventDefault();parent.postMessage({type:"ecto:usercontent-link-click",href:dataHref.href},"*")}},true)})();</script><script>(function(){var FOCUS_TYPE="ecto:artifact-focus-request";var CLOSE_TYPE="ecto:artifact-close-request";function focusArtifactDocument(){var body=document.body;if(!body)return;try{window.focus();}catch(e){}if(!body.hasAttribute("tabindex"))body.setAttribute("tabindex","-1");try{body.focus({preventScroll:true});}catch(e){try{body.focus();}catch(e2){}}}window.addEventListener("message",function(event){if(event.source!==window.parent)return;var data=event.data;if(!data||typeof data!=="object"||data.type!==FOCUS_TYPE)return;if(document.readyState==="loading"){document.addEventListener("DOMContentLoaded",focusArtifactDocument,{once:true});return;}focusArtifactDocument();});window.addEventListener("keydown",function(event){if(event.key!=="Escape")return;window.setTimeout(function(){if(event.defaultPrevented)return;window.parent.postMessage({type:CLOSE_TYPE},"*");},0);});})();</script></body></html>
