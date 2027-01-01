@@ -6,7 +6,7 @@ const makeWASocket=wa.default,DisconnectReason=wa.DisconnectReason,initAuthCreds
 let sharp=null;try{sharp=require('sharp')}catch(e){}
 let ffmpegPath=null;try{ffmpegPath=require('ffmpeg-static')}catch(e){}
 const instanceId='srv_'+crypto.randomUUID().replace(/-/g,'').slice(0,12);
-const config={port:Number(process.env.PORT||3000),mongoUri:process.env.MONGODB_URI,database:process.env.MONGODB_DB_NAME||'whatsapp_bot',geminiKey:process.env.GEMINI_API_KEY,geminiModel:process.env.GEMINI_MODEL||'gemini-2.5-flash',geminiBaseURL:'https://generativelanguage.googleapis.com/v1beta/openai/',adminToken:process.env.ADMIN_CONTROL_TOKEN||'',maxContextMessages:40,maxTokens:320,temperature:0.7,privateChatCooldown:3*60*1000,viewOnceMaxBytes:50*1024*1024,viewOnceInlineLimit:10*1024*1024,viewOnceDownloadRetries:2,socketLockTtlMs:35000,socketLockHeartbeatMs:10000,socketLockTakeoverGraceMs:3000,mediaAiMaxBytes:6*1024*1024,wipeWhatsAppOnBoot:String(process.env.WIPE_WHATSAPP_ON_BOOT??'true').toLowerCase()!=='false',wipeMarkerId:'boot_wipe_v2',statusEngagement:true,autoStickers:true,autoAudioStickers:true,autoVoiceOnText:true,antiDeleteNotifySelf:String(process.env.ANTI_DELETE_NOTIFY_SELF??'true').toLowerCase()!=='false',messageRetentionMs:3*60*60*1000,antiDeleteSendBack:String(process.env.ANTI_DELETE_SEND_BACK??'true').toLowerCase()!=='false',injectDecoration:String(process.env.INJECT_DECORATION??'false').toLowerCase()!=='false'};
+const config={port:Number(process.env.PORT||3000),mongoUri:process.env.MONGODB_URI,database:process.env.MONGODB_DB_NAME||'whatsapp_bot',geminiKey:process.env.GEMINI_API_KEY,geminiModel:process.env.GEMINI_MODEL||'gemini-2.5-flash',geminiBaseURL:'https://generativelanguage.googleapis.com/v1beta/openai/',adminToken:process.env.ADMIN_CONTROL_TOKEN||'',maxContextMessages:40,maxTokens:320,temperature:0.7,privateChatCooldown:3*60*1000,viewOnceMaxBytes:50*1024*1024,viewOnceInlineLimit:10*1024*1024,viewOnceDownloadRetries:2,socketLockTtlMs:35000,socketLockHeartbeatMs:10000,socketLockTakeoverGraceMs:3000,mediaAiMaxBytes:6*1024*1024,wipeWhatsAppOnBoot:String(process.env.WIPE_WHATSAPP_ON_BOOT??'true').toLowerCase()!=='false',wipeMarkerId:'boot_wipe_v2',statusEngagement:true,autoStickers:true,autoAudioStickers:true,autoVoiceOnText:true,antiDeleteNotifySelf:String(process.env.ANTI_DELETE_NOTIFY_SELF??'true').toLowerCase()!=='false',antiDeleteSendBack:String(process.env.ANTI_DELETE_SEND_BACK??'true').toLowerCase()!=='false',injectDecoration:String(process.env.INJECT_DECORATION??'false').toLowerCase()!=='false'};
 const personality=`You are Manny, a natural, intelligent and multilingual WhatsApp conversational assistant.
 1. IDENTITY: Your name is Manny. Never introduce yourself unless asked. If asked in English: "I'm Manny 😊". In Kiswahili: "Mimi ni Manny 😊".
 2. STRICT LANGUAGE MATCHING: Every TEXT reply MUST follow the language of the latest incoming message. English=English ONLY, Kiswahili=Kiswahili ONLY, Sheng=Sheng ONLY, etc. Never switch halfway.
@@ -21,11 +21,30 @@ const mongoClient=new MongoClient(config.mongoUri||'',{serverSelectionTimeoutMS:
 const logger=pino({level:'silent'});
 let aiClient=config.geminiKey?new OpenAI({apiKey:config.geminiKey,baseURL:config.geminiBaseURL,timeout:45000,maxRetries:1}):null;
 let authCol,settingsCol,chatsCol,accountsCol,activityCol,messagesCol,profilesCol,viewOnceCol,rawMessagesCol,socketLocksCol,statusEngagementCol,deletedMessagesCol,viewOnceBucket=null;
-let mongoConnected=false,aiConnected=false,shuttingDown=false,botPower=true,groupMessaging=false;
+let mongoConnected=false,aiConnected=false,shuttingDown=false,botPower=true,groupMessaging=false,announcingAccounts=false,announcingGroups=false;
 const accounts=new Map(),startedAt=new Date(),sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const eventClients=new Set();
 function broadcastEvent(event,data){const p=`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;for(const c of eventClients){try{c.write(p)}catch(e){eventClients.delete(c)}}}
 const revokeDedupe=new Map(),rawMessageCache=new Map(),retryCounterCache=new Map();
+// RAM-first anti-delete storage (3h). MongoDB only used to survive offline/restart.
+const ramStore=new Map(); // messageId -> {accountId,chatId,text,senderJid,senderName,direction,source,createdAt,expireAt,raw}
+function ramPut(id,entry){if(!id)return;const old=ramStore.get(String(id))||{};ramStore.set(String(id),{...old,...entry,expireAt:entry.expireAt||old.expireAt||new Date(Date.now()+config.messageRetentionMs)});if(ramStore.size>5000)ramStore.delete(ramStore.keys().next().value)}
+function ramGet(id){const e=ramStore.get(String(id));if(!e)return null;if(new Date(e.expireAt).getTime()<Date.now()){ramStore.delete(String(id));return null}return e}
+setInterval(()=>{const now=Date.now();for(const[k,v]of ramStore)if(new Date(v.expireAt).getTime()<now)ramStore.delete(k)},60000).unref?.();
+async function flushRamToMongo(){if(!mongoConnected||!ramStore.size)return 0;let n=0;for(const[id,e]of ramStore){try{
+  if(e.text)await messagesCol.updateOne({_id:`${e.accountId}:${e.chatId}:${id}`},{ $set:{accountId:e.accountId,chatId:e.chatId,senderJid:e.senderJid||'',senderName:e.senderName||'',text:e.text,direction:e.direction||'incoming',source:e.source||'user',createdAt:e.createdAt||new Date(),expireAt:e.expireAt}},{upsert:true});
+  if(e.raw)await rawMessagesCol.updateOne({_id:id},{$set:{accountId:e.accountId,chatId:e.chatId,value:e.raw,createdAt:e.createdAt||new Date(),expireAt:e.expireAt}},{upsert:true});
+  n++}catch(err){}}log('SUCCESS','RAM flushed to MongoDB for offline period',{messages:n});return n}
+async function loadRamFromMongo(){let n=0;try{
+  const msgs=await messagesCol.find({}).toArray();
+  for(const d of msgs){const id=String(d._id).split(':').pop();ramPut(id,{accountId:d.accountId,chatId:d.chatId,text:d.text,senderJid:d.senderJid,senderName:d.senderName,direction:d.direction,source:d.source,createdAt:d.createdAt,expireAt:d.expireAt})}
+  const raws=await rawMessagesCol.find({}).toArray();
+  for(const d of raws)ramPut(d._id,{accountId:d.accountId,chatId:d.chatId,raw:d.value,createdAt:d.createdAt,expireAt:d.expireAt});
+  n=ramStore.size;
+  // Back online: clear MongoDB, RAM takes over
+  await messagesCol.deleteMany({});await rawMessagesCol.deleteMany({});
+  if(n)log('SUCCESS','Offline backup loaded into RAM, MongoDB cleared',{messages:n});
+}catch(e){log('WARN','RAM load from MongoDB failed',e.message)}return n}
 function cacheRawMessage(id,m){if(!id||!m)return;rawMessageCache.set(String(id),m);if(rawMessageCache.size>1500)rawMessageCache.delete(rawMessageCache.keys().next().value)}
 function log(level,msg,details){const fn=level==='ERROR'?'error':level==='WARN'?'warn':'log';let extra='';if(details!==undefined){extra=details instanceof Error?(details.stack||details.message):(()=>{try{return JSON.stringify(details)}catch(e){return String(details)}})()}console[fn]('['+new Date().toISOString()+'] ['+level+']',msg,extra)}
 function maskJid(j){if(!j)return'unknown';const n=String(j).split('@')[0];return n.length>4?n.slice(0,3)+'******'+n.slice(-2):'****'}
@@ -52,41 +71,18 @@ function getKnownChats(id){return chatsCol.find({accountId:id}).toArray()}
 function msgDate(m){const t=Number(m&&m.messageTimestamp);return t>0?new Date(t*1000):new Date()}
 function msgSender(m,isGroup){return isGroup?((m.key&&(m.key.participant||m.key.participantAlt))||''):((m.key&&m.key.remoteJid)||'')}
 function shortSenderFallback(jid){return String(jid||'').split('@')[0]||'Someone'}
-async function saveRawMessage(accountId,msg){if(!msg||!msg.key||!msg.key.id||!msg.message)return;cacheRawMessage(msg.key.id,msg.message);try{await rawMessagesCol.updateOne({_id:msg.key.id},{$set:{accountId,chatId:msg.key.remoteJid||'',value:serialize(msg.message),createdAt:new Date(),expireAt:new Date(Date.now()+config.messageRetentionMs)}},{upsert:true})}catch(e){}}
-async function saveMessage(o){if(!o.text)return;const id=o.messageId?o.accountId+':'+o.chatId+':'+o.messageId:o.accountId+':'+o.chatId+':'+crypto.randomUUID();await messagesCol.updateOne({_id:id},{$setOnInsert:{_id:id,accountId:o.accountId,chatId:o.chatId,senderJid:o.senderJid||'',senderName:o.senderName||'',text:String(o.text),direction:o.direction,source:o.source,createdAt:o.createdAt||new Date(),expireAt:new Date((o.createdAt?new Date(o.createdAt).getTime():Date.now())+config.messageRetentionMs)}},{upsert:true})}
+async function saveRawMessage(accountId,msg){if(!msg||!msg.key||!msg.key.id||!msg.message)return;cacheRawMessage(msg.key.id,msg.message);ramPut(msg.key.id,{accountId,chatId:msg.key.remoteJid||'',raw:serialize(msg.message),createdAt:new Date()})}
+async function saveMessage(o){if(!o.text)return;const id=o.messageId||crypto.randomUUID();ramPut(id,{accountId:o.accountId,chatId:o.chatId,text:String(o.text),senderJid:o.senderJid||'',senderName:o.senderName||'',direction:o.direction,source:o.source,createdAt:o.createdAt||new Date(),expireAt:new Date((o.createdAt?new Date(o.createdAt).getTime():Date.now())+config.messageRetentionMs)})}
 function analyseCommunicationStyle(samples){const texts=(samples||[]).filter(Boolean);if(!texts.length)return'Communication style not established yet.';const avg=Math.round(texts.reduce((s,t)=>s+t.length,0)/texts.length);const combined=texts.join(' '),emoji=(combined.match(/\p{Extended_Pictographic}/gu)||[]).length;const slang=['bro','boss','msee','maze','niaje','sasa','poa','fiti','wueh','wah','fr','lol','lmao','uko aje','aje','comrade','gai'].filter(w=>combined.toLowerCase().includes(w));const traits=[avg<35?'Usually sends short messages':avg>100?'Usually sends detailed messages':'Uses medium-length messages'];if(emoji>=3)traits.push('Frequently uses emojis');if(slang.length)traits.push(`Uses casual expressions such as ${slang.join(', ')}`);return traits.join('. ')+'.'}
 async function updateProfile(accountId,chatId,senderJid,senderName,text){if(!senderJid||!text)return;const id=accountId+':'+chatId+':'+senderJid,ex=await profilesCol.findOne({_id:id}),samples=((ex&&ex.recentMessages)||[]).concat([String(text).slice(0,300)]).slice(-15);await profilesCol.updateOne({_id:id},{$set:{accountId,chatId,senderJid,senderName:senderName||(ex&&ex.senderName)||'',recentMessages:samples,communicationStyle:analyseCommunicationStyle(samples),lastMessageAt:new Date(),updatedAt:new Date()},$inc:{totalMessages:1},$setOnInsert:{createdAt:new Date()}},{upsert:true})}
-async function getHistory(accountId,chatId){const m=await messagesCol.find({accountId,chatId}).sort({createdAt:-1}).limit(config.maxContextMessages).toArray();return m.reverse()}
+async function getHistory(accountId,chatId){const now=Date.now();return[...ramStore.values()].filter(e=>e.accountId===accountId&&e.chatId===chatId&&e.text&&new Date(e.expireAt).getTime()>now).sort((x,y)=>new Date(x.createdAt)-new Date(y.createdAt)).slice(-config.maxContextMessages)}
 function privateAliases(msg){const k=msg.key||{};return[...new Set([k.remoteJid,k.remoteJidAlt,k.participant,k.participantAlt,k.participantPn].filter(Boolean).map(String))].filter(v=>v.endsWith('@s.whatsapp.net')||v.endsWith('@lid'))}
 async function markAdmin(accountId,aliases){for(const jid of aliases)await activityCol.updateOne({_id:accountId+':'+jid},{$set:{accountId,jid,lastAdminMessageAt:new Date()}},{upsert:true})}
 async function isCooling(accountId,aliases){const docs=await activityCol.find({accountId,jid:{$in:aliases}}).toArray();if(!docs.length)return false;return Date.now()-Math.max(...docs.map(d=>new Date(d.lastAdminMessageAt||0).getTime()))<config.privateChatCooldown}
 function voType(m){if(!m)return null;if(m.imageMessage)return'image';if(m.videoMessage)return'video';if(m.audioMessage)return'audio';if(m.documentMessage)return'document';return null}
 function normalizeIncomingMessage(message){let current=message,wrapper=null,isViewOnce=false;for(let d=0;d<12&&current&&typeof current==='object';d++){if(current.ephemeralMessage?.message){current=current.ephemeralMessage.message;continue}if(current.deviceSentMessage?.message){current=current.deviceSentMessage.message;continue}if(current.documentWithCaptionMessage?.message){current=current.documentWithCaptionMessage.message;continue}if(current.viewOnceMessage?.message){wrapper='viewOnceMessage';isViewOnce=true;current=current.viewOnceMessage.message;continue}if(current.viewOnceMessageV2?.message){wrapper='viewOnceMessageV2';isViewOnce=true;current=current.viewOnceMessageV2.message;continue}if(current.viewOnceMessageV2Extension?.message){wrapper='viewOnceMessageV2Extension';isViewOnce=true;current=current.viewOnceMessageV2Extension.message;continue}break}if(!isViewOnce&&current){const t=voType(current),media=t?current[t+'Message']:null;if(media&&media.viewOnce===true){isViewOnce=true;wrapper='directViewOnceFlag'}}return{inner:current,isViewOnce,wrapper}}
 function extractText(m){const inner=normalizeIncomingMessage(m).inner;if(!inner)return'';return String(inner.conversation||inner.extendedTextMessage?.text||inner.imageMessage?.caption||inner.videoMessage?.caption||inner.documentMessage?.caption||inner.buttonsResponseMessage?.selectedDisplayText||inner.listResponseMessage?.title||inner.templateButtonReplyMessage?.selectedDisplayText||'').trim()}
-function describeInnerMessage(rawInner){
-  let inner=normalizeIncomingMessage(rawInner).inner;
-  if(!inner||typeof inner!=='object')return{text:'',kind:'unknown'};
-  // Strip non-content keys that sit alongside real content
-  const text=extractText({message:inner}).trim();
-  if(inner.conversation)return{text:inner.conversation,kind:'text'};
-  if(inner.extendedTextMessage)return{text:inner.extendedTextMessage.text||text,kind:'text'};
-  if(text)return{text,kind:voType(inner)||'text'};
-  if(inner.imageMessage)return{text:'[Image]',kind:'image'};
-  if(inner.videoMessage)return{text:'[Video]',kind:'video'};
-  if(inner.audioMessage)return{text:inner.audioMessage.ptt?'[Voice note]':'[Audio]',kind:'audio'};
-  if(inner.stickerMessage)return{text:'[Sticker]',kind:'sticker'};
-  if(inner.documentMessage)return{text:`[Document: ${inner.documentMessage.fileName||'file'}]`,kind:'document'};
-  if(inner.contactMessage)return{text:`[Contact: ${inner.contactMessage.displayName||''}]`,kind:'contact'};
-  if(inner.contactsArrayMessage)return{text:'[Contacts]',kind:'contact'};
-  if(inner.locationMessage)return{text:`[Location: ${inner.locationMessage.name||''} ${inner.locationMessage.degreesLatitude},${inner.locationMessage.degreesLongitude}]`,kind:'location'};
-  if(inner.liveLocationMessage)return{text:'[Live location]',kind:'location'};
-  if(inner.pollCreationMessage||inner.pollCreationMessageV3)return{text:`[Poll: ${(inner.pollCreationMessage||inner.pollCreationMessageV3).name||''}]`,kind:'poll'};
-  if(inner.reactionMessage)return{text:`[Reaction: ${inner.reactionMessage.text||''}]`,kind:'reaction'};
-  if(inner.protocolMessage)return{text:'',kind:'protocol'};
-  const keys=Object.keys(inner).filter(k=>!['messageContextInfo','senderKeyDistributionMessage'].includes(k));
-  if(!keys.length)return{text:'',kind:'undecrypted'}; // ciphertext stub, no content arrived
-  return{text:`[${keys[0].replace(/Message$/,'')} message]`,kind:keys[0]};
-}
+function describeInnerMessage(inner){if(!inner||typeof inner!=='object')return{text:'',kind:'unknown'};const text=extractText({message:inner}).trim();if(text)return{text,kind:'text'};if(inner.imageMessage)return{text:inner.imageMessage.caption||'[Image]',kind:'image'};if(inner.videoMessage)return{text:inner.videoMessage.caption||'[Video]',kind:'video'};if(inner.audioMessage)return{text:inner.audioMessage.ptt?'[Voice note]':'[Audio]',kind:'audio'};if(inner.stickerMessage)return{text:'[Sticker]',kind:'sticker'};if(inner.documentMessage)return{text:`[Document: ${inner.documentMessage.fileName||'file'}]`,kind:'document'};if(inner.contactMessage)return{text:`[Contact: ${inner.contactMessage.displayName||''}]`,kind:'contact'};if(inner.locationMessage)return{text:`[Location: ${inner.locationMessage.name||''}]`,kind:'location'};return{text:'[Unsupported message]',kind:'unknown'}}
 function getSelfJid(account){const me=(account&&account.me)||{},cands=[me.id,me.lid,account?.sock?.user?.id].filter(Boolean).map(String);for(const raw of cands){const c=raw.split(':')[0];if(c.endsWith('@s.whatsapp.net'))return c}for(const raw of cands){const c=raw.split(':')[0];if(c.includes('@'))return c}return null}
 function formatDeletedNotice(doc){return['🗑️ *ANTI-DELETE ALERT*',`*Deleted by:* ${doc.deletedByName||'Unknown'} (${shortSenderFallback(doc.deletedByJid)})`,`*Chat:* ${doc.isGroup?'Group':'Private'} — ${shortSenderFallback(doc.chatId)}`,`*Time:* ${new Date(doc.deletedAt).toISOString()}`,`*Original sender:* ${doc.originalSenderName||shortSenderFallback(doc.originalSenderJid)}`,`*Deleted message:* ${doc.originalText||'[Unknown]'}`].join('\n')}
 async function recordDeletedMessage(account,info){
@@ -95,17 +91,10 @@ async function recordDeletedMessage(account,info){
   let existing=null;try{existing=await deletedMessagesCol.findOne({_id:docId})}catch(e){}
   let originalText='[Original message not found in local DB]',originalType='unknown',originalSenderJid='',originalSenderName='',originalTimestamp=null,originalDirection='';
   try{
-    const bad=t=>!t||/unsupported|not found in local/i.test(t);
-    const esc=String(targetMessageId).replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
-    let msgDoc=await messagesCol.findOne({_id:`${account.id}:${chatId}:${targetMessageId}`});
-    if(!msgDoc||bad(msgDoc.text))msgDoc=await messagesCol.findOne({_id:{$regex:new RegExp(':'+esc+'$')},text:{$not:/unsupported/i}});
-    if(msgDoc&&!bad(msgDoc.text)){originalText=msgDoc.text;originalSenderJid=msgDoc.senderJid||'';originalSenderName=msgDoc.senderName||'';originalTimestamp=msgDoc.createdAt||null;originalDirection=msgDoc.direction||'';originalType=/^\[(Image|Video|Audio|Sticker|Document|Contact|Location|Voice)/i.test(originalText)?'media':'text'}
-    if(bad(originalText)){
-      let rawInner=rawMessageCache.get(String(targetMessageId))||null;
-      if(!rawInner){const rawDoc=await rawMessagesCol.findOne({_id:String(targetMessageId)});if(rawDoc?.value)try{rawInner=deserialize(rawDoc.value)}catch(e){}}
-      if(rawInner){const d=describeInnerMessage(rawInner);if(d.text&&!bad(d.text)){originalText=d.text;originalType=d.kind}}
-    }
-    if(bad(originalText)){const vo=await viewOnceCol.findOne({messageId:targetMessageId});if(vo){originalText=vo.caption||`[View-once ${vo.mediaType||'media'}]`;originalType=`view_once_${vo.mediaType||'media'}`;originalSenderJid=vo.senderJid||'';originalSenderName=vo.senderName||'';originalTimestamp=vo.messageTimestamp||vo.savedAt||null}}
+    const msgDoc=await messagesCol.findOne({_id:`${account.id}:${chatId}:${targetMessageId}`});
+    if(msgDoc){originalText=msgDoc.text||originalText;originalSenderJid=msgDoc.senderJid||'';originalSenderName=msgDoc.senderName||'';originalTimestamp=msgDoc.createdAt||null;originalDirection=msgDoc.direction||'';originalType=/^\[(Image|Video|Audio|Sticker|Document|Contact|Location|Voice)/i.test(originalText)?'media':'text'}
+    else{let rawInner=rawMessageCache.get(String(targetMessageId))||null;if(!rawInner&&ramHit&&ramHit.raw)try{rawInner=deserialize(ramHit.raw)}catch(e){}if(!rawInner){const rawDoc=await rawMessagesCol.findOne({_id:String(targetMessageId)});if(rawDoc?.value)try{rawInner=deserialize(rawDoc.value)}catch(e){}}if(rawInner){const d=describeInnerMessage(rawInner);originalText=d.text||'[Media]';originalType=d.kind}}
+    if(originalText==='[Original message not found in local DB]'){const vo=await viewOnceCol.findOne({accountId:account.id,chatId,messageId:targetMessageId});if(vo){originalText=vo.caption||`[View-once ${vo.mediaType||'media'}]`;originalType=`view_once_${vo.mediaType||'media'}`;originalSenderJid=vo.senderJid||'';originalSenderName=vo.senderName||'';originalTimestamp=vo.messageTimestamp||vo.savedAt||null}}
   }catch(e){log('WARN','Anti-delete lookup failed',e.message)}
   const now=new Date(),doc={_id:docId,accountId:account.id,accountLabel:account.label,chatId,isGroup:!!info.isGroup,messageId:targetMessageId,deletedByJid:info.deletedByJid||'',deletedByName:info.deletedByName||shortSenderFallback(info.deletedByJid),deletedAt:info.timestamp||now,recordedAt:now,originalSenderJid,originalSenderName,originalDirection,originalType,originalText,originalTimestamp,sentBack:false};
   try{await deletedMessagesCol.updateOne({_id:docId},{$set:doc},{upsert:true})}catch(e){log('ERROR','Anti-delete save failed',e.message)}
@@ -116,13 +105,12 @@ async function recordDeletedMessage(account,info){
     // 1) Notify owner (self chat)
     if(config.antiDeleteNotifySelf&&selfJid){try{const sent=await account.sock.sendMessage(selfJid,{text:formatDeletedNotice(doc)});if(sent?.key?.id)account.botSentIds.set(String(sent.key.id),Date.now()+120000)}catch(e){log('WARN','Anti-delete self notify failed',e.message)}}
     // 2) NEW: Send the deleted message back to the person who deleted it
-    const recoverable=originalText&&!/unsupported|not found in local/i.test(originalText);
-    if(config.antiDeleteSendBack&&!isSelfDelete&&recoverable){
+    if(config.antiDeleteSendBack&&!isSelfDelete){
       // Private chat: reply in that chat. Group: DM the deleter privately (not expose in group)
       let targetJid=info.isGroup?info.deletedByJid:chatId;
       if(targetJid&&targetJid!==selfJid&&!String(targetJid).endsWith('@g.us')){
         try{
-          const sendBackText=`*Anti_delete bot*\nYou deleted this message:\n\n${originalText}`;
+          const sendBackText=`🗑️ You deleted this message:\n\n${originalText}`;
           const sent=await account.sock.sendMessage(targetJid,{text:sendBackText});
           if(sent?.key?.id){account.botSentIds.set(String(sent.key.id),Date.now()+120000);doc.sentBack=true;doc.sentBackTo=targetJid;await deletedMessagesCol.updateOne({_id:docId},{$set:{sentBack:true,sentBackTo:targetJid}});log('SUCCESS','Deleted message sent back to deleter',{account:account.id,to:maskJid(targetJid)})}
         }catch(e){log('WARN','Anti-delete send-back failed',e.message)}
@@ -205,13 +193,14 @@ async function generateReply(account,originalMsg,normalized,userMessage,senderJi
 }
 function isBotEcho(a,msg){const t=a.botSentIds.get(String(msg.key?.id||''));return!!t&&t>Date.now()}
 async function sendText(account,jid,text,quoted,source='bot'){if(!account.sock||!account.connected)throw new Error('Disconnected');let out=String(text||'').trim();if(!out)return null;if(String(jid).endsWith('@g.us')&&!out.startsWith('⚠️.bot*'))out='⚠️.bot*\n'+out;account.botSendingJids.set(jid,(account.botSendingJids.get(jid)||0)+1);try{let r;if(quoted){try{r=await account.sock.sendMessage(jid,{text:out},{quoted})}catch(e){r=await account.sock.sendMessage(jid,{text:out})}}else r=await account.sock.sendMessage(jid,{text:out});if(r?.key?.id){account.botSentIds.set(String(r.key.id),Date.now()+120000);await saveMessage({accountId:account.id,chatId:jid,messageId:r.key.id,senderJid:'self',senderName:source==='admin'?'Account owner':'Manny',text:String(text).trim(),direction:'outgoing',source});broadcastEvent('chat-message',{direction:'outgoing',accountId:account.id,chatId:jid,senderName:source==='admin'?'Account owner':'Manny',text:String(text).trim(),messageId:r.key.id,timestamp:Date.now()})}return r}finally{const n=(account.botSendingJids.get(jid)||1)-1;n<=0?account.botSendingJids.delete(jid):account.botSendingJids.set(jid,n)}}
+async function announceAccounts(enabled){if(announcingAccounts)return;announcingAccounts=true;try{for(const a of accounts.values()){if(!a.connected)continue;for(const c of await getKnownChats(a.id)){if(!c.jid||c.jid.endsWith('@g.us'))continue;try{await sendText(a,c.jid,enabled?'⚠️.bot*\nEnabled':'⚠️.bot*\nOff',null,'system')}catch(e){}await sleep(350)}}}finally{announcingAccounts=false}}
+async function announceGroups(enabled){if(announcingGroups)return;announcingGroups=true;try{for(const a of accounts.values()){if(!a.connected)continue;const set=new Set();try{Object.keys(await a.sock.groupFetchAllParticipating()||{}).forEach(j=>set.add(j))}catch(e){}for(const c of await getKnownChats(a.id))if(c.jid?.endsWith('@g.us'))set.add(c.jid);for(const jid of set){try{await sendText(a,jid,enabled?'⚠️.bot*\nEnabled':'⚠️.bot*\nOff',null,'system')}catch(e){}await sleep(500)}}}finally{announcingGroups=false}}
 async function processIncoming(account,msg){
  if(!msg?.key?.remoteJid)return;const jid=msg.key.remoteJid;
  if(jid==='status@broadcast'){await processStatus(account,msg);return}
  if(jid.endsWith('@newsletter')||jid.endsWith('@broadcast'))return;
  const isGroup=jid.endsWith('@g.us');if(msg.message)await saveRawMessage(account.id,msg);if(!msg.message)return;
  const normalized=normalizeIncomingMessage(msg.message),inner=normalized.inner||{};
- if(!inner.protocolMessage){const _d=describeInnerMessage(inner);if(_d.text)await saveMessage({accountId:account.id,chatId:jid,messageId:msg.key.id,senderJid:msg.key.fromMe?'self':msgSender(msg,isGroup),senderName:msg.pushName||'',text:_d.text,direction:msg.key.fromMe?'outgoing':'incoming',source:msg.key.fromMe?'admin':'user',createdAt:msgDate(msg)});else log('WARN','Undecrypted/empty message received, not stored',{account:account.id,chat:maskJid(jid),keys:Object.keys(inner||{})})}
  if(inner.protocolMessage&&(inner.protocolMessage.type===0||inner.protocolMessage.type==='REVOKE')){
    const targetKey=inner.protocolMessage.key||{},targetId=targetKey.id;
    if(targetId){const chatId=targetKey.remoteJid||jid,isGrp=chatId.endsWith('@g.us');const deletedByJid=msg.key.fromMe?(getSelfJid(account)||'self'):(isGrp?(msg.key.participant||msg.key.participantAlt||chatId):chatId);
@@ -279,10 +268,10 @@ async function connectAccount(accountId,options={}){
 }
 function waitForPairingReady(account){return new Promise((resolve,reject)=>{if(account.connected)return reject(new Error('Already connected.'));const t=setTimeout(()=>{account.pairingReadyResolve=null;reject(new Error('WhatsApp did not become ready.'))},30000);account.pairingReadyResolve=sock=>{clearTimeout(t);resolve(sock)}})}
 function publicAccount(a){return{id:a.id,label:a.label,connected:a.connected,connecting:a.connecting,state:a.state,qr:a.qr,pairingCode:a.pairingCode,manualTakeover:a.manualTakeover,me:a.me?{id:a.me.id,lid:a.me.lid}:null}}
-function getStatus(){return{botPower,groupMessaging,aiConnected,aiConfigured:!!aiClient,mongoConnected,viewOnceCapture:true,antiDelete:true,messageRetentionMs:3*60*60*1000,antiDeleteSendBack:config.antiDeleteSendBack,statusEngagement:config.statusEngagement,statusMode:'comment OR react (never both)',autoStickers:config.autoStickers,autoAudioStickers:config.autoAudioStickers,autoVoiceOnText:config.autoVoiceOnText,instanceId,accounts:[...accounts.values()].map(publicAccount),uptimeSeconds:Math.floor(process.uptime()),startedAt:startedAt.toISOString()}}
+function getStatus(){return{botPower,groupMessaging,aiConnected,aiConfigured:!!aiClient,mongoConnected,viewOnceCapture:true,antiDelete:true,antiDeleteSendBack:config.antiDeleteSendBack,statusEngagement:config.statusEngagement,statusMode:'comment OR react (never both)',autoStickers:config.autoStickers,autoAudioStickers:config.autoAudioStickers,autoVoiceOnText:config.autoVoiceOnText,instanceId,accounts:[...accounts.values()].map(publicAccount),uptimeSeconds:Math.floor(process.uptime()),startedAt:startedAt.toISOString()}}
 app.get('/api/status',adminAuth,(req,res)=>res.json(getStatus()));
-app.post('/api/bot-power',adminAuth,async(req,res)=>{if(typeof req.body.enabled!=='boolean')return res.status(400).json({error:'enabled must be boolean.'});botPower=req.body.enabled;await saveSettings();res.json({success:true,status:getStatus()})});
-app.post('/api/group-messaging',adminAuth,async(req,res)=>{if(typeof req.body.enabled!=='boolean')return res.status(400).json({error:'enabled must be boolean.'});groupMessaging=req.body.enabled;await saveSettings();res.json({success:true,status:getStatus()})});
+app.post('/api/bot-power',adminAuth,async(req,res)=>{if(typeof req.body.enabled!=='boolean')return res.status(400).json({error:'enabled must be boolean.'});botPower=req.body.enabled;await saveSettings();announceAccounts(botPower).catch(()=>{});res.json({success:true,status:getStatus()})});
+app.post('/api/group-messaging',adminAuth,async(req,res)=>{if(typeof req.body.enabled!=='boolean')return res.status(400).json({error:'enabled must be boolean.'});groupMessaging=req.body.enabled;await saveSettings();announceGroups(groupMessaging).catch(()=>{});res.json({success:true,status:getStatus()})});
 app.post('/api/accounts/:id/takeover',adminAuth,async(req,res)=>{const a=accounts.get(req.params.id);if(!a)return res.status(404).json({error:'Account not found.'});a.manualTakeover=req.body.enabled===true;await accountsCol.updateOne({_id:a.id},{$set:{manualTakeover:a.manualTakeover,label:a.label}},{upsert:true});res.json({success:true,account:publicAccount(a)})});
 app.post('/api/accounts',adminAuth,async(req,res)=>{const id='account_'+crypto.randomUUID().replace(/-/g,'').slice(0,16),a=createAccount(id,String(req.body.label||'').slice(0,40)||'WhatsApp '+(accounts.size+1),false);await accountsCol.updateOne({_id:id},{$set:{label:a.label,manualTakeover:false}},{upsert:true});connectAccount(id).catch(()=>{});res.json({success:true,account:publicAccount(a)})});
 app.post('/api/accounts/:id/connect',adminAuth,async(req,res)=>{const a=accounts.get(req.params.id);if(!a)return res.status(404).json({error:'Account not found.'});if(!a.connected&&!a.connecting)await connectAccount(a.id);res.json({success:true,account:publicAccount(a)})});
@@ -299,7 +288,7 @@ app.delete('/api/view-once/:id',adminAuth,async(req,res)=>{await viewOnceCol.del
 app.get('/api/deleted-messages',adminAuth,async(req,res)=>{const items=await deletedMessagesCol.find({}).sort({deletedAt:-1}).limit(Math.min(500,Number(req.query.limit||100))).toArray();res.json({success:true,count:items.length,items})});
 app.delete('/api/deleted-messages/:id',adminAuth,async(req,res)=>{await deletedMessagesCol.deleteOne({_id:String(req.params.id)});res.json({success:true})});
 app.get('/api/status-engagement',adminAuth,async(req,res)=>{const items=await statusEngagementCol.find({}).sort({updatedAt:-1}).limit(Math.min(200,Number(req.query.limit||50))).toArray();res.json({success:true,count:items.length,items})});
-app.get('/health',(req,res)=>res.json({status:'ok',instanceId,mongoConnected,aiConnected,botPower,messageRetentionMs:3*60*60*1000,antiDeleteSendBack:config.antiDeleteSendBack,statusMode:'comment OR react',accounts:accounts.size,connectedAccounts:[...accounts.values()].filter(a=>a.connected).length}));
+app.get('/health',(req,res)=>res.json({status:'ok',instanceId,mongoConnected,aiConnected,botPower,antiDeleteSendBack:config.antiDeleteSendBack,statusMode:'comment OR react',accounts:accounts.size,connectedAccounts:[...accounts.values()].filter(a=>a.connected).length}));
 app.get('/api/events',(req,res)=>{res.setHeader('Content-Type','text/event-stream');res.setHeader('Cache-Control','no-cache');res.setHeader('Connection','keep-alive');if(res.flushHeaders)res.flushHeaders();res.write(`event: connected\ndata: ${JSON.stringify({status:'ok',instanceId})}\n\n`);eventClients.add(res);const ping=setInterval(()=>{try{res.write(': keep-alive\n\n')}catch(e){clearInterval(ping);eventClients.delete(res)}},25000);req.on('close',()=>{clearInterval(ping);eventClients.delete(res)})});
 app.post('/api/test-event',adminAuth,(req,res)=>{broadcastEvent('chat-message',{direction:'incoming',senderName:req.body?.sender||'Test',text:req.body?.message||'Hello 🎆',timestamp:Date.now()});res.json({success:true,clientsNotified:eventClients.size})});
 app.get(['/decoration','/decoration.html'],(req,res)=>{try{res.setHeader('Content-Type','text/html; charset=utf-8');res.send(fs.readFileSync(path.join(__dirname,'decoration.html'),'utf8'))}catch(e){res.status(500).send('decoration.html not found')}});
@@ -311,29 +300,13 @@ async function startBot(){
   if(!config.mongoUri)throw new Error('MONGODB_URI is missing.');
   await mongoClient.connect();const db=mongoClient.db(config.database);
   authCol=db.collection('whatsapp_auth');settingsCol=db.collection('bot_settings');chatsCol=db.collection('known_chats');accountsCol=db.collection('whatsapp_accounts');activityCol=db.collection('private_chat_activity');messagesCol=db.collection('conversation_messages');profilesCol=db.collection('person_communication_profiles');viewOnceCol=db.collection('view_once_media');rawMessagesCol=db.collection('raw_messages');socketLocksCol=db.collection('socket_locks');statusEngagementCol=db.collection('status_engagement');deletedMessagesCol=db.collection('deleted_messages');viewOnceBucket=new GridFSBucket(db,{bucketName:'view_once_files'});
-  mongoConnected=true;
-  try{const p1=await messagesCol.deleteMany({text:/unsupported/i});log('SUCCESS','Purged unsupported placeholders',{deleted:p1.deletedCount})}catch(e){}
-  // Anti-delete storage: auto-delete stored messages after 3 hours (MongoDB TTL)
-  try{
-    await messagesCol.createIndex({expireAt:1},{expireAfterSeconds:0});
-    await rawMessagesCol.createIndex({expireAt:1},{expireAfterSeconds:0});
-    const cutoff=new Date(Date.now()-config.messageRetentionMs);
-    const old1=await messagesCol.deleteMany({createdAt:{$lt:cutoff}});
-    const old2=await rawMessagesCol.deleteMany({createdAt:{$lt:cutoff}});
-    // Backfill expireAt on recent docs saved before this update
-    for(const col of [messagesCol,rawMessagesCol]){
-      const docs=await col.find({expireAt:{$exists:false}}).project({_id:1,createdAt:1}).toArray();
-      for(const d of docs)await col.updateOne({_id:d._id},{$set:{expireAt:new Date(new Date(d.createdAt||Date.now()).getTime()+config.messageRetentionMs)}});
-    }
-    log('SUCCESS','3-hour message retention active',{deletedOldMessages:old1.deletedCount,deletedOldRaw:old2.deletedCount});
-  }catch(e){log('WARN','TTL index setup failed',e.message)}
-  await loadSettings();await performBootWipe();await loadAccounts();log('SUCCESS','MongoDB connected');
+  mongoConnected=true;await loadRamFromMongo();await loadSettings();await performBootWipe();await loadAccounts();log('SUCCESS','MongoDB connected');
   if(aiClient){try{const t=await aiClient.chat.completions.create({model:config.geminiModel,messages:[{role:'user',content:'Hello'}],max_tokens:30});aiConnected=!!t.choices?.[0]}catch(e){aiConnected=false}}
   for(const a of accounts.values()){const creds=await readAuth(a.id,'creds');if(creds?.registered)connectAccount(a.id).catch(e=>log('ERROR','Restore failed',e.message));else a.state='needs_pairing'}
   log('SUCCESS','Startup completed');
  }catch(e){mongoConnected=false;log('ERROR','Startup failed',e.message)}
 }
 startBot();
-async function shutdown(signal){if(shuttingDown)return;shuttingDown=true;for(const a of accounts.values()){a.generation++;clearLockHeartbeat(a);if(a.sock)try{a.sock.end(undefined)}catch(e){}}await releaseAllSocketLocks();try{if(mongoConnected)await mongoClient.close()}catch(e){}server.close(()=>process.exit(0));setTimeout(()=>process.exit(0),6000).unref()}
+async function shutdown(signal){if(shuttingDown)return;shuttingDown=true;for(const a of accounts.values()){a.generation++;clearLockHeartbeat(a);if(a.sock)try{a.sock.end(undefined)}catch(e){}}await flushRamToMongo();await releaseAllSocketLocks();try{if(mongoConnected)await mongoClient.close()}catch(e){}server.close(()=>process.exit(0));setTimeout(()=>process.exit(0),6000).unref()}
 process.on('SIGTERM',()=>shutdown('SIGTERM'));process.on('SIGINT',()=>shutdown('SIGINT'));
 process.on('unhandledRejection',e=>log('ERROR','Unhandled rejection',e));
