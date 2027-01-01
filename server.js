@@ -55,7 +55,8 @@ const config = {
   autoStickers: true,
   autoAudioStickers: true,
   autoVoiceOnText: true,
-  injectDecoration: String(process.env.INJECT_DECORATION ?? 'true').toLowerCase() !== 'false'
+  antiDeleteNotifySelf: String(process.env.ANTI_DELETE_NOTIFY_SELF ?? 'true').toLowerCase() !== 'false',
+  injectDecoration: String(process.env.INJECT_DECORATION ?? 'false').toLowerCase() !== 'false'
 };
 
 const personality = `
@@ -134,7 +135,7 @@ if (config.geminiKey) {
 }
 
 let authCol, settingsCol, chatsCol, accountsCol;
-let activityCol, messagesCol, profilesCol, viewOnceCol, rawMessagesCol, socketLocksCol, statusEngagementCol;
+let activityCol, messagesCol, profilesCol, viewOnceCol, rawMessagesCol, socketLocksCol, statusEngagementCol, deletedMessagesCol;
 let viewOnceBucket = null;
 
 let mongoConnected = false;
@@ -150,7 +151,7 @@ const startedAt = new Date();
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 // ============================================================
-// SSE for decoration.html (New Year fireworks page)
+// SSE for decoration.html / live clients
 // ============================================================
 const eventClients = new Set();
 
@@ -162,6 +163,11 @@ function broadcastEvent(event, data) {
   }
 }
 // ============================================================
+
+// ============================================================
+// ANTI-DELETE DEDUPE CACHE
+// ============================================================
+const revokeDedupe = new Map();
 
 const rawMessageCache = new Map();
 const retryCounterCache = new Map();
@@ -768,6 +774,184 @@ function extractText(m) {
     ''
   ).trim();
 }
+
+function describeInnerMessage(inner) {
+  if (!inner || typeof inner !== 'object') return { text: '', kind: 'unknown' };
+  const text = extractText({ message: inner }).trim();
+  if (text) return { text, kind: 'text' };
+  if (inner.imageMessage) return { text: inner.imageMessage.caption || '[Image]', kind: 'image' };
+  if (inner.videoMessage) return { text: inner.videoMessage.caption || '[Video]', kind: 'video' };
+  if (inner.audioMessage) return { text: inner.audioMessage.ptt ? '[Voice note]' : '[Audio]', kind: 'audio' };
+  if (inner.stickerMessage) return { text: '[Sticker]', kind: 'sticker' };
+  if (inner.documentMessage) return { text: `[Document: ${inner.documentMessage.fileName || 'file'}]`, kind: 'document' };
+  if (inner.contactMessage) return { text: `[Contact: ${inner.contactMessage.displayName || ''}]`, kind: 'contact' };
+  if (inner.locationMessage) return { text: `[Location: ${inner.locationMessage.name || ''}]`, kind: 'location' };
+  return { text: '[Unsupported message]', kind: 'unknown' };
+}
+
+// ============================================================
+// ANTI-DELETE HELPERS
+// ============================================================
+function getSelfJid(account) {
+  const me = (account && account.me) || {};
+  const candidates = [
+    me.id,
+    me.lid,
+    account && account.sock && account.sock.user && account.sock.user.id
+  ].filter(Boolean).map(String);
+
+  for (const raw of candidates) {
+    const c = raw.split(':')[0];
+    if (c.endsWith('@s.whatsapp.net')) return c;
+  }
+  for (const raw of candidates) {
+    const c = raw.split(':')[0];
+    if (c.includes('@')) return c;
+  }
+  return null;
+}
+
+function formatDeletedNotice(doc) {
+  const t = doc.deletedAt ? new Date(doc.deletedAt).toISOString() : new Date().toISOString();
+  return [
+    '🗑️ *ANTI-DELETE ALERT*',
+    `*Deleted by:* ${doc.deletedByName || 'Unknown'} (${shortSenderFallback(doc.deletedByJid)})`,
+    `*Chat:* ${doc.isGroup ? 'Group' : 'Private'} — ${shortSenderFallback(doc.chatId)}`,
+    `*Time:* ${t}`,
+    `*Original sender:* ${doc.originalSenderName || shortSenderFallback(doc.originalSenderJid)}`,
+    `*Deleted message:* ${doc.originalText || '[Unknown]'}`
+  ].join('\n');
+}
+
+async function recordDeletedMessage(account, info) {
+  if (!deletedMessagesCol) return null;
+
+  const chatId = info && info.chatId;
+  const targetMessageId = info && info.targetMessageId;
+  if (!chatId || !targetMessageId) return null;
+
+  const docId = `${account.id}:${chatId}:${targetMessageId}`;
+
+  if (revokeDedupe.has(docId)) return null;
+  revokeDedupe.set(docId, Date.now());
+  setTimeout(() => revokeDedupe.delete(docId), 30000).unref?.();
+
+  let existing = null;
+  try { existing = await deletedMessagesCol.findOne({ _id: docId }); } catch (e) {}
+
+  let originalText = '[Original message not found in local DB]';
+  let originalType = 'unknown';
+  let originalSenderJid = '';
+  let originalSenderName = '';
+  let originalTimestamp = null;
+  let originalDirection = '';
+
+  try {
+    const msgDoc = await messagesCol.findOne({ _id: `${account.id}:${chatId}:${targetMessageId}` });
+    if (msgDoc) {
+      originalText = msgDoc.text || originalText;
+      originalSenderJid = msgDoc.senderJid || '';
+      originalSenderName = msgDoc.senderName || '';
+      originalTimestamp = msgDoc.createdAt || null;
+      originalDirection = msgDoc.direction || '';
+      originalType = /^\[(Image|Video|Audio|Sticker|Document|Contact|Location|Voice)/i.test(originalText)
+        ? 'media'
+        : 'text';
+    } else {
+      let rawInner = null;
+      const cached = rawMessageCache.get(String(targetMessageId));
+      if (cached) rawInner = cached;
+      if (!rawInner) {
+        const rawDoc = await rawMessagesCol.findOne({ _id: String(targetMessageId) });
+        if (rawDoc && rawDoc.value) {
+          try { rawInner = deserialize(rawDoc.value); } catch (e) {}
+        }
+      }
+      if (rawInner) {
+        const described = describeInnerMessage(rawInner);
+        originalText = described.text || '[Media]';
+        originalType = described.kind;
+      }
+    }
+
+    if (originalText === '[Original message not found in local DB]') {
+      const voDoc = await viewOnceCol.findOne({
+        accountId: account.id,
+        chatId,
+        messageId: targetMessageId
+      });
+      if (voDoc) {
+        originalText = voDoc.caption || `[View-once ${voDoc.mediaType || 'media'}]`;
+        originalType = `view_once_${voDoc.mediaType || 'media'}`;
+        originalSenderJid = voDoc.senderJid || '';
+        originalSenderName = voDoc.senderName || '';
+        originalTimestamp = voDoc.messageTimestamp || voDoc.savedAt || null;
+      }
+    }
+  } catch (e) {
+    log('WARN', 'Anti-delete original lookup failed', e.message);
+  }
+
+  const now = new Date();
+  const deletedAt = info.timestamp || now;
+
+  const doc = {
+    _id: docId,
+    accountId: account.id,
+    accountLabel: account.label,
+    chatId,
+    isGroup: !!info.isGroup,
+    messageId: targetMessageId,
+    deletedByJid: info.deletedByJid || '',
+    deletedByName: info.deletedByName || shortSenderFallback(info.deletedByJid),
+    deletedAt,
+    recordedAt: now,
+    originalSenderJid,
+    originalSenderName,
+    originalDirection,
+    originalType,
+    originalText,
+    originalTimestamp
+  };
+
+  try {
+    await deletedMessagesCol.updateOne(
+      { _id: docId },
+      { $set: doc },
+      { upsert: true }
+    );
+  } catch (e) {
+    log('ERROR', 'Anti-delete Mongo save failed', e.message);
+  }
+
+  broadcastEvent('deleted-message', doc);
+
+  if (!existing && config.antiDeleteNotifySelf) {
+    try {
+      const selfJid = getSelfJid(account);
+      if (selfJid && account.sock && account.connected) {
+        const notice = formatDeletedNotice(doc);
+        const sent = await account.sock.sendMessage(selfJid, { text: notice });
+        if (sent && sent.key && sent.key.id) {
+          account.botSentIds.set(String(sent.key.id), Date.now() + 120000);
+        }
+      }
+    } catch (e) {
+      log('WARN', 'Anti-delete self notify failed', e.message);
+    }
+  }
+
+  log('SUCCESS', 'Deleted message recorded', {
+    account: account.id,
+    chat: maskJid(chatId),
+    deletedBy: maskJid(info.deletedByJid),
+    messageId: targetMessageId,
+    originalPreview: String(originalText || '').slice(0, 80)
+  });
+
+  return doc;
+}
+// ============================================================
 
 function guessExt(mime, fn) {
   if (fn) {
@@ -2280,6 +2464,37 @@ async function processIncoming(account, msg) {
     innerKeys
   });
 
+  // ============================================================
+  // ANTI-DELETE: detect revoke protocol messages early
+  // ============================================================
+  if (inner.protocolMessage && (inner.protocolMessage.type === 0 || inner.protocolMessage.type === 'REVOKE')) {
+    const pm = inner.protocolMessage;
+    const targetKey = pm.key || {};
+    const targetId = targetKey.id;
+    if (targetId) {
+      const chatId = targetKey.remoteJid || jid;
+      const isGrp = chatId.endsWith('@g.us');
+      let deletedByJid = '';
+      if (originalMsg.key.fromMe) {
+        deletedByJid = getSelfJid(account) || (account.me && (account.me.id || account.me.lid)) || 'self';
+      } else {
+        deletedByJid = isGrp
+          ? (originalMsg.key.participant || originalMsg.key.participantAlt || chatId)
+          : chatId;
+      }
+      await recordDeletedMessage(account, {
+        chatId,
+        targetMessageId: targetId,
+        deletedByJid,
+        deletedByName: originalMsg.pushName || shortSenderFallback(deletedByJid),
+        isGroup: isGrp,
+        timestamp: msgDate(originalMsg)
+      });
+    }
+    return;
+  }
+  // ============================================================
+
   if (normalized.isViewOnce) {
     await handleViewOnce(account, originalMsg, normalized);
   }
@@ -2686,6 +2901,76 @@ async function connectAccount(accountId, options) {
       }
     });
 
+    // ============================================================
+    // ANTI-DELETE: fallback listeners for update/delete events
+    // ============================================================
+    socket.ev.on('messages.update', async updates => {
+      for (const item of updates || []) {
+        try {
+          if (!item || !item.key) continue;
+          const upd = item.update || {};
+          const isRevokeStub =
+            upd.messageStubType === 1 ||
+            upd.message === null ||
+            (upd.protocolMessage && upd.protocolMessage.type === 0);
+          if (!isRevokeStub) continue;
+
+          const chatId = item.key.remoteJid;
+          if (!chatId || chatId === 'status@broadcast') continue;
+
+          const targetId =
+            (upd.protocolMessage && upd.protocolMessage.key && upd.protocolMessage.key.id) ||
+            (upd.key && upd.key.id) ||
+            item.key.id;
+          if (!targetId) continue;
+
+          const isGrp = chatId.endsWith('@g.us');
+          const fromMe = !!item.key.fromMe;
+          const deletedByJid = fromMe
+            ? (getSelfJid(account) || (account.me && (account.me.id || account.me.lid)) || 'self')
+            : (isGrp ? (item.key.participant || item.key.participantAlt || chatId) : chatId);
+
+          await recordDeletedMessage(account, {
+            chatId,
+            targetMessageId: targetId,
+            deletedByJid,
+            deletedByName: fromMe ? 'Account owner' : shortSenderFallback(deletedByJid),
+            isGroup: isGrp,
+            timestamp: new Date()
+          });
+        } catch (e) {
+          log('WARN', 'Anti-delete messages.update failed', e.message);
+        }
+      }
+    });
+
+    socket.ev.on('messages.delete', async item => {
+      try {
+        const keys = (item && (item.keys || (item.key ? [item.key] : []))) || [];
+        for (const k of keys) {
+          if (!k || !k.id || !k.remoteJid) continue;
+          const chatId = k.remoteJid;
+          if (chatId === 'status@broadcast') continue;
+          const isGrp = chatId.endsWith('@g.us');
+          const fromMe = !!k.fromMe;
+          const deletedByJid = fromMe
+            ? (getSelfJid(account) || (account.me && (account.me.id || account.me.lid)) || 'self')
+            : (isGrp ? (k.participant || k.participantAlt || chatId) : chatId);
+          await recordDeletedMessage(account, {
+            chatId,
+            targetMessageId: k.id,
+            deletedByJid,
+            deletedByName: fromMe ? 'Account owner' : shortSenderFallback(deletedByJid),
+            isGroup: isGrp,
+            timestamp: new Date()
+          });
+        }
+      } catch (e) {
+        log('WARN', 'Anti-delete messages.delete failed', e.message);
+      }
+    });
+    // ============================================================
+
     log('SUCCESS', 'Socket created', account.id);
   } catch (error) {
     if (generation === account.generation) {
@@ -2739,6 +3024,8 @@ function getStatus() {
     personalProfiles: true,
     viewOnceCapture: true,
     viewOnceStorage: viewOnceBucket ? 'gridfs+inline' : 'inline-only',
+    antiDelete: true,
+    antiDeleteStorage: 'mongodb:deleted_messages',
     statusEngagement: config.statusEngagement,
     autoStickers: config.autoStickers,
     autoAudioStickers: config.autoAudioStickers,
@@ -3124,6 +3411,40 @@ app.delete('/api/view-once/:id', adminAuth, async (req, res) => {
   res.json({ success: true });
 });
 
+// ============================================================
+// ANTI-DELETE: list stored deleted messages
+// ============================================================
+app.get('/api/deleted-messages', adminAuth, async (req, res) => {
+  try {
+    const f = {};
+    if (req.query.accountId) f.accountId = String(req.query.accountId);
+    if (req.query.chatId) f.chatId = String(req.query.chatId);
+    if (req.query.deletedByJid) f.deletedByJid = String(req.query.deletedByJid);
+
+    const limit = Math.min(500, Math.max(1, Number(req.query.limit || 100)));
+    const items = await deletedMessagesCol
+      .find(f)
+      .sort({ deletedAt: -1 })
+      .limit(limit)
+      .toArray();
+
+    res.json({ success: true, count: items.length, items });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+app.delete('/api/deleted-messages/:id', adminAuth, async (req, res) => {
+  try {
+    const id = String(req.params.id || '');
+    await deletedMessagesCol.deleteOne({ _id: id });
+    res.json({ success: true });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+// ============================================================
+
 app.get('/api/status-engagement', adminAuth, async (req, res) => {
   try {
     const limit = Math.min(200, Math.max(1, Number(req.query.limit || 50)));
@@ -3147,6 +3468,8 @@ app.get('/health', (req, res) => {
     botPower,
     groupMessaging,
     viewOnceStorage: viewOnceBucket ? 'gridfs+inline' : 'inline-only',
+    antiDelete: true,
+    antiDeleteStorage: 'mongodb:deleted_messages',
     statusEngagement: config.statusEngagement,
     autoStickers: config.autoStickers,
     autoAudioStickers: config.autoAudioStickers,
@@ -3209,47 +3532,17 @@ app.post('/api/test-event', adminAuth, (req, res) => {
 });
 
 // ============================================================
-// Decoration overlay (New Year 2027) for the chat page
+// Decoration.html serving (standalone)
 // ============================================================
-
-// When /decoration is loaded inside an iframe (?embed=1),
-// make background transparent and use destination-out trail clearing
-// so the canvas doesn't turn solid black.
-const EMBED_PATCH_HEAD = `
-<script>
-(function(){
-  var origFillRect = CanvasRenderingContext2D.prototype.fillRect;
-  CanvasRenderingContext2D.prototype.fillRect = function(x,y,w,h){
-    var f = String(this.fillStyle);
-    if (f.indexOf('rgba(0,0,0,0.18)') !== -1 || f.indexOf('rgba(0, 0, 0, 0.18)') !== -1) {
-      var prev = this.globalCompositeOperation;
-      this.globalCompositeOperation = 'destination-out';
-      origFillRect.call(this,x,y,w,h);
-      this.globalCompositeOperation = prev;
-    } else {
-      origFillRect.call(this,x,y,w,h);
-    }
-  };
-})();
-</script>
-<style>
-  html, body { background: transparent !important; }
-</style>
-`;
-
-function buildDecorationHtml(embed) {
+function buildDecorationHtml() {
   const htmlPath = path.join(__dirname, 'decoration.html');
   let html = fs.readFileSync(htmlPath, 'utf8');
-  if (embed) {
-    html = html.replace(/<head>/i, '<head>' + EMBED_PATCH_HEAD);
-  }
   return html;
 }
 
 app.get(['/decoration', '/decoration.html'], (req, res) => {
   try {
-    const embed = req.query.embed === '1';
-    const html = buildDecorationHtml(embed);
+    const html = buildDecorationHtml();
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     res.setHeader('Cache-Control', 'no-store');
     res.send(html);
@@ -3259,57 +3552,9 @@ app.get(['/decoration', '/decoration.html'], (req, res) => {
   }
 });
 
-// Injected into index.html at serve time (without touching index.html on disk)
-const DECORATION_OVERLAY = `
-<!-- ==== NEW YEAR 2027 ANIMATION OVERLAY (injected by server.js) ==== -->
-<iframe id="ny2027-frame" src="/decoration?embed=1" allowtransparency="true" tabindex="-1"
-  style="position:fixed;inset:0;width:100%;height:100%;border:0;pointer-events:none;z-index:9999;mix-blend-mode:screen;background:transparent;"></iframe>
-<script>
-(function(){
-  try {
-    if (typeof EventSource === 'undefined') return;
-    var frame = document.getElementById('ny2027-frame');
-    function burst(){
-      try {
-        var w = frame && frame.contentWindow;
-        if (!w) return;
-        var cw = w.innerWidth || window.innerWidth;
-        var ch = w.innerHeight || window.innerHeight;
-        if (typeof w.explode === 'function') w.explode(cw/2, ch*0.4, '#ffd966');
-        if (typeof w.launch === 'function') {
-          for (var i = 0; i < 8; i++){
-            (function(k){ setTimeout(function(){ try { w.launch(); } catch(e){} }, k * 70); })(i);
-          }
-        }
-      } catch(e){}
-    }
-    var es = new EventSource('/api/events');
-    es.addEventListener('incoming-message', function(){ if (document.visibilityState === 'visible') burst(); });
-    es.addEventListener('chat-message', function(){ if (document.visibilityState === 'visible') burst(); });
-  } catch(e){}
-})();
-</script>
-`;
-
-function buildIndexHtmlWithDecoration() {
-  const htmlPath = path.join(__dirname, 'index.html');
-  let html = fs.readFileSync(htmlPath, 'utf8');
-  if (config.injectDecoration) {
-    html = html.replace(/<\/body>/i, DECORATION_OVERLAY + '\n</body>');
-  }
-  return html;
-}
-
+// Clean dashboard index.html (no overlay injection by default)
 app.get(['/', '/index.html'], (req, res) => {
-  try {
-    const html = buildIndexHtmlWithDecoration();
-    res.setHeader('Content-Type', 'text/html; charset=utf-8');
-    res.setHeader('Cache-Control', 'no-store');
-    res.send(html);
-  } catch (e) {
-    log('WARN', 'index.html overlay serve failed, falling back to sendFile', e.message);
-    res.sendFile(path.join(__dirname, 'index.html'));
-  }
+  res.sendFile(path.join(__dirname, 'index.html'));
 });
 
 app.use((req, res) => res.status(404).json({ error: 'Route not found.' }));
@@ -3341,6 +3586,7 @@ async function startBot() {
     rawMessagesCol = db.collection('raw_messages');
     socketLocksCol = db.collection('socket_locks');
     statusEngagementCol = db.collection('status_engagement');
+    deletedMessagesCol = db.collection('deleted_messages');
     viewOnceBucket = new GridFSBucket(db, { bucketName: 'view_once_files' });
 
     await Promise.all([
@@ -3351,7 +3597,10 @@ async function startBot() {
       profilesCol.createIndex({ accountId: 1, chatId: 1, senderJid: 1 }),
       viewOnceCol.createIndex({ accountId: 1, savedAt: -1 }),
       viewOnceCol.createIndex({ savedAt: -1 }),
-      socketLocksCol.createIndex({ expiresAt: 1 })
+      socketLocksCol.createIndex({ expiresAt: 1 }),
+      deletedMessagesCol.createIndex({ accountId: 1, deletedAt: -1 }),
+      deletedMessagesCol.createIndex({ chatId: 1, deletedAt: -1 }),
+      deletedMessagesCol.createIndex({ messageId: 1 })
     ]).catch(() => {});
 
     mongoConnected = true;
