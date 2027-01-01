@@ -49,13 +49,14 @@ const config = {
   socketLockHeartbeatMs: 10000,
   socketLockTakeoverGraceMs: 3000,
   mediaAiMaxBytes: 6 * 1024 * 1024,
-  // Defaults to true for the one-time boot_wipe_v2 wipe; marker prevents repeat wipes.
   wipeWhatsAppOnBoot: String(process.env.WIPE_WHATSAPP_ON_BOOT ?? 'true').toLowerCase() !== 'false',
   wipeMarkerId: 'boot_wipe_v2',
   statusEngagement: true,
   autoStickers: true,
   autoAudioStickers: true,
-  autoVoiceOnText: true
+  autoVoiceOnText: true,
+  // If true, SSE listener snippet is injected into decoration.html at serve time
+  injectSseListener: String(process.env.INJECT_SSE_LISTENER ?? 'true').toLowerCase() !== 'false'
 };
 
 const personality = `
@@ -148,6 +149,20 @@ let announcingGroups = false;
 const accounts = new Map();
 const startedAt = new Date();
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+// ============================================================
+// SSE for decoration.html (New Year fireworks page)
+// ============================================================
+const eventClients = new Set();
+
+function broadcastEvent(event, data) {
+  const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+  for (const client of eventClients) {
+    try { client.write(payload); }
+    catch (e) { eventClients.delete(client); }
+  }
+}
+// ============================================================
 
 const rawMessageCache = new Map();
 const retryCounterCache = new Map();
@@ -528,6 +543,10 @@ function msgDate(m) {
 function msgSender(m, isGroup) {
   if (isGroup) return (m.key && (m.key.participant || m.key.participantAlt)) || '';
   return (m.key && m.key.remoteJid) || '';
+}
+
+function shortSenderFallback(jid) {
+  return String(jid || '').split('@')[0] || 'Someone';
 }
 
 async function saveRawMessage(accountId, msg) {
@@ -2157,6 +2176,19 @@ async function sendText(account, jid, text, quoted, source) {
         direction: 'outgoing',
         source
       });
+
+      // Notify decoration page (SSE)
+      broadcastEvent('chat-message', {
+        direction: 'outgoing',
+        accountId: account.id,
+        accountLabel: account.label,
+        chatId: jid,
+        senderJid: 'self',
+        senderName: source === 'admin' ? 'Account owner' : 'Manny',
+        text: String(text).trim(),
+        messageId: r.key.id,
+        timestamp: Date.now()
+      });
     }
 
     return r;
@@ -2228,8 +2260,6 @@ async function processIncoming(account, msg) {
   }
 
   if (!originalMsg.message) {
-    // Let Baileys handle retry receipts internally via msgRetryCounterCache.
-    // Do NOT delete peer sessions here; that breaks multi-device sync and ratchets.
     log('WARN', 'Undecryptable message (stub/retry pending)', {
       account: account.id,
       chat: maskJid(jid),
@@ -2327,6 +2357,32 @@ async function processIncoming(account, msg) {
     });
 
     await updateProfile(account.id, jid, senderJid, originalMsg.pushName || '', historyText);
+
+    // Notify decoration page (SSE)
+    const senderName = originalMsg.pushName || shortSenderFallback(senderJid);
+    broadcastEvent('incoming-message', {
+      accountId: account.id,
+      accountLabel: account.label,
+      chatId: jid,
+      isGroup,
+      senderJid,
+      senderName,
+      message: historyText,
+      messageId: originalMsg.key.id,
+      timestamp: Date.now()
+    });
+    broadcastEvent('chat-message', {
+      direction: 'incoming',
+      accountId: account.id,
+      accountLabel: account.label,
+      chatId: jid,
+      isGroup,
+      senderJid,
+      senderName,
+      text: historyText,
+      messageId: originalMsg.key.id,
+      timestamp: Date.now()
+    });
   }
 
   const aliases = isGroup ? [] : privateAliases(originalMsg);
@@ -2467,7 +2523,6 @@ async function connectAccount(accountId, options) {
       account: accountId,
       previousOwner: lockInfo.previousOwner
     });
-    // Do NOT wipe signal sessions here. Sessions saved by previous instance are valid.
     await sleep(config.socketLockTakeoverGraceMs || 3000);
     if (shuttingDown) {
       account.connecting = false;
@@ -2842,7 +2897,6 @@ app.post('/api/accounts/:id/reset-sessions', adminAuth, async (req, res) => {
     const a = accounts.get(id);
     if (!a) return res.status(404).json({ error: 'Account not found.' });
 
-    // Close socket first so in-memory Signal key cache is discarded, then clear sessions and reconnect.
     a.generation++;
     clearPairingTimer(a);
     if (a.reconnectTimer) { clearTimeout(a.reconnectTimer); a.reconnectTimer = null; }
@@ -3104,10 +3158,112 @@ app.get('/health', (req, res) => {
     audioEngine: ffmpegPath ? 'ffmpeg+male-en-tts+sfx' : 'male-en-tts+sfx',
     voiceProfile: 'male-English-20yo',
     accounts: accounts.size,
-    connectedAccounts: [...accounts.values()].filter(a => a.connected).length
+    connectedAccounts: [...accounts.values()].filter(a => a.connected).length,
+    sseClients: eventClients.size
   });
 });
 
+// ============================================================
+// SSE endpoint — decoration.html connects here.
+// ============================================================
+app.get('/api/events', (req, res) => {
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  if (res.flushHeaders) res.flushHeaders();
+
+  res.write(`event: connected\ndata: ${JSON.stringify({
+    status: 'ok',
+    instanceId,
+    connectedAccounts: [...accounts.values()].filter(a => a.connected).length,
+    botPower
+  })}\n\n`);
+
+  eventClients.add(res);
+
+  const ping = setInterval(() => {
+    try { res.write(`: keep-alive\n\n`); }
+    catch (e) { clearInterval(ping); eventClients.delete(res); }
+  }, 25000);
+
+  req.on('close', () => {
+    clearInterval(ping);
+    eventClients.delete(res);
+  });
+});
+
+// Manual test trigger: POST /api/test-event {"message":"hi","sender":"Manny"}
+app.post('/api/test-event', adminAuth, (req, res) => {
+  const msg = String((req.body && req.body.message) || 'Hello from the server 🎆');
+  const sender = String((req.body && req.body.sender) || 'Test User');
+  const payloadCommon = {
+    accountId: 'test',
+    accountLabel: 'Test',
+    chatId: 'test@s.whatsapp.net',
+    isGroup: false,
+    senderJid: 'test@s.whatsapp.net',
+    senderName: sender,
+    messageId: 'test-' + Date.now(),
+    timestamp: Date.now()
+  };
+  broadcastEvent('incoming-message', { ...payloadCommon, message: msg });
+  broadcastEvent('chat-message', { ...payloadCommon, direction: 'incoming', text: msg });
+  res.json({ success: true, clientsNotified: eventClients.size });
+});
+
+// ============================================================
+// Serve decoration.html (with SSE listener injected at runtime)
+// ============================================================
+const SSE_LISTENER_SNIPPET = `
+<script>
+(function(){
+  try {
+    if (typeof EventSource === 'undefined') return;
+    function pick(){ return (typeof colors !== 'undefined' && colors.length) ? colors[Math.floor(Math.random()*colors.length)] : '#ffd966'; }
+    function burst(){
+      try {
+        var w = window.innerWidth, h = window.innerHeight;
+        if (typeof explode === 'function') explode(w/2, h*0.4, pick());
+        if (typeof launch === 'function') {
+          for (var i = 0; i < 10; i++){
+            setTimeout(function(){ try { launch(); } catch(e){} }, i * 60);
+          }
+        }
+      } catch(e){}
+    }
+    var es = new EventSource('/api/events');
+    es.addEventListener('incoming-message', function(){
+      if (document.visibilityState === 'visible') burst();
+    });
+    es.onerror = function(){};
+  } catch(e){}
+})();
+</script>
+`;
+
+function buildDecorationHtml() {
+  const htmlPath = path.join(__dirname, 'decoration.html');
+  let html = fs.readFileSync(htmlPath, 'utf8');
+  if (config.injectSseListener) {
+    html = html.replace(/<\/body>/i, SSE_LISTENER_SNIPPET + '\n</body>');
+  }
+  return html;
+}
+
+app.get(['/decoration', '/decoration.html'], (req, res) => {
+  try {
+    const html = buildDecorationHtml();
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(html);
+  } catch (e) {
+    log('ERROR', 'decoration.html serve failed', e.message);
+    res.status(500).send('decoration.html not found next to server.js');
+  }
+});
+
+// Your original index.html is served untouched.
 app.get(['/', '/index.html'], (req, res) => {
   res.sendFile(path.join(__dirname, 'index.html'));
 });
