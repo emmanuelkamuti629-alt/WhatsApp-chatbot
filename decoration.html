@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Happy New Year 2027</title>
+<link href="https://fonts.googleapis.com/css2?family=Great+Vibes&family=Playfair+Display:wght@500;700&display=swap" rel="stylesheet">
+<style>
+  *{margin:0;padding:0;box-sizing:border-box}
+  body{
+    background:#000;
+    height:100vh;
+    overflow:hidden;
+    display:flex;
+    align-items:center;
+    justify-content:center;
+    font-family:'Playfair Display',serif;
+  }
+  canvas{
+    position:fixed;
+    inset:0;
+    width:100%;
+    height:100%;
+    z-index:1;
+  }
+  .wrap{
+    position:relative;
+    z-index:2;
+    text-align:center;
+    line-height:1.05;
+    user-select:none;
+    pointer-events:none;
+  }
+  .happy{
+    font-family:'Great Vibes',cursive;
+    font-size:clamp(55px,13vw,95px);
+    font-weight:400;
+  }
+  .newyear{
+    font-size:clamp(48px,11vw,82px);
+    letter-spacing:2px;
+  }
+  .year{
+    font-size:clamp(55px,13vw,92px);
+    font-weight:700;
+    letter-spacing:4px;
+  }
+  /* color changing text like video */
+  .happy,.newyear,.year{
+    animation: colorChange 6s linear infinite;
+  }
+  @keyframes colorChange{
+    0%{color:#d4af37;text-shadow:0 0 20px #d4af37,0 0 45px #00ff66}
+    16%{color:#00e5ff;text-shadow:0 0 20px #00e5ff,0 0 45px #0044ff}
+    33%{color:#ff2d95;text-shadow:0 0 20px #ff2d95,0 0 45px #aa00ff}
+    50%{color:#00ff88;text-shadow:0 0 20px #00ff88,0 0 50px #00ff88}
+    66%{color:#ffaa00;text-shadow:0 0 20px #ffaa00,0 0 45px #ff3300}
+    83%{color:#c86bff;text-shadow:0 0 20px #c86bff,0 0 45px #ff00aa}
+    100%{color:#d4af37;text-shadow:0 0 20px #d4af37,0 0 45px #00ff66}
+  }
+  .one{
+    font-size:clamp(90px,20vw,150px);
+    font-weight:900;
+    line-height:1;
+    margin:5px 0;
+    color:#c9a86a;
+    /* glitter gold effect */
+    background:linear-gradient(45deg,#8a6d3b,#f6e27a,#c9a86a,#fff2b0,#8a6d3b);
+    background-size:200% 200%;
+    -webkit-background-clip:text;
+    -webkit-text-fill-color:transparent;
+    -webkit-text-stroke:2px #000;
+    filter:drop-shadow(0 0 8px rgba(255,215,0,.7));
+    animation:glitter 2s linear infinite;
+  }
+  @keyframes glitter{
+    0%{background-position:0% 50%}
+    100%{background-position:200% 50%}
+  }
+  .january{
+    font-size:clamp(48px,11vw,82px);
+    letter-spacing:1px;
+  }
+  .january span{animation:janColor 3s linear infinite}
+  .january span:nth-child(1){color:#5dade2;animation-delay:0s}
+  .january span:nth-child(2){color:#d6dbdf;animation-delay:.2s}
+  .january span:nth-child(3){color:#aeb6bf;animation-delay:.4s}
+  .january span:nth-child(4){color:#f5b7d0;animation-delay:.6s}
+  .january span:nth-child(5){color:#2e86c1;animation-delay:.8s}
+  .january span:nth-child(6){color:#d6dbdf;animation-delay:1s}
+  .january span:nth-child(7){color:#5dade2;animation-delay:1.2s}
+  @keyframes janColor{
+    0%,100%{opacity:1;text-shadow:0 0 12px currentColor}
+    50%{opacity:.65;text-shadow:none}
+  }
+  /* pulse ring behind 2027 like video */
+  .ring{
+    position:absolute;
+    left:50%;top:38%;
+    width:320px;height:320px;
+    transform:translate(-50%,-50%);
+    border-radius:50%;
+    border:3px dotted currentColor;
+    animation:ringPulse 1.8s ease-out infinite, colorChange 6s linear infinite;
+    z-index:-1;
+  }
+  @keyframes ringPulse{
+    0%{transform:translate(-50%,-50%) scale(.4);opacity:1}
+    100%{transform:translate(-50%,-50%) scale(1.4);opacity:0}
+  }
+</style>
+</head>
+<body>
+
+<canvas id="c"></canvas>
+
+<div class="wrap">
+  <div class="ring"></div>
+  <div class="happy">Happy</div>
+  <div class="newyear">New Year</div>
+  <div class="year">2027</div>
+  <div class="one">1</div>
+  <div class="january"><span>J</span><span>a</span><span>n</span><span>u</span><span>a</span><span>r</span><span>y</span></div>
+</div>
+
+<script>
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+let W,H;
+function resize(){ W=canvas.width=innerWidth; H=canvas.height=innerHeight; }
+resize(); addEventListener('resize',resize);
+
+const colors = ['#00ff66','#00e5ff','#ff2d95','#ffaa00','#c86bff','#ffff00','#ff3300'];
+let particles = [];
+let rockets = [];
+
+function launch(){
+  rockets.push({
+    x: Math.random()*W,
+    y: H,
+    vy: -(9 + Math.random()*5),
+    vx: (Math.random()-0.5)*2,
+    color: colors[Math.floor(Math.random()*colors.length)],
+    targetY: H*0.15 + Math.random()*H*0.45
+  });
+}
+function explode(x,y,color){
+  for(let i=0;i<90;i++){
+    const a = Math.random()*Math.PI*2;
+    const s = Math.random()*5.5 + 1;
+    particles.push({
+      x,y,
+      vx: Math.cos(a)*s,
+      vy: Math.sin(a)*s,
+      life: 1,
+      decay: 0.008 + Math.random()*0.015,
+      color: Math.random()>0.3 ? color : colors[Math.floor(Math.random()*colors.length)],
+      size: Math.random()*2.5 + 1
+    });
+  }
+}
+// auto fireworks like video
+setInterval(launch, 450);
+for(let i=0;i<5;i++) setTimeout(launch, i*200);
+// tap / click = big firework
+addEventListener('click', e => explode(e.clientX, e.clientY, colors[Math.floor(Math.random()*colors.length)]));
+addEventListener('touchstart', e => {
+  const t=e.touches[0]; explode(t.clientX,t.clientY,colors[Math.floor(Math.random()*colors.length)]);
+});
+
+function animate(){
+  ctx.fillStyle = 'rgba(0,0,0,0.18)';
+  ctx.fillRect(0,0,W,H);
+
+  rockets = rockets.filter(r=>{
+    r.x+=r.vx; r.y+=r.vy; r.vy+=0.12;
+    ctx.beginPath();
+    ctx.arc(r.x,r.y,3,0,Math.PI*2);
+    ctx.fillStyle=r.color;
+    ctx.shadowBlur=18; ctx.shadowColor=r.color;
+    ctx.fill(); ctx.shadowBlur=0;
+    if(r.y<=r.targetY || r.vy>=0){ explode(r.x,r.y,r.color); return false; }
+    return true;
+  });
+
+  particles = particles.filter(p=>{
+    p.x+=p.vx; p.y+=p.vy;
+    p.vx*=0.98; p.vy*=0.98; p.vy+=0.045;
+    p.life-=p.decay;
+    if(p.life<=0) return false;
+    ctx.globalAlpha=p.life;
+    ctx.beginPath();
+    ctx.arc(p.x,p.y,p.size,0,Math.PI*2);
+    ctx.fillStyle=p.color;
+    ctx.shadowBlur=15; ctx.shadowColor=p.color;
+    ctx.fill();
+    ctx.globalAlpha=1; ctx.shadowBlur=0;
+    return true;
+  });
+
+  requestAnimationFrame(animate);
+}
+animate();
+</script>
+</body>
+</html>
