@@ -55,8 +55,7 @@ const config = {
   autoStickers: true,
   autoAudioStickers: true,
   autoVoiceOnText: true,
-  // If true, SSE listener snippet is injected into decoration.html at serve time
-  injectSseListener: String(process.env.INJECT_SSE_LISTENER ?? 'true').toLowerCase() !== 'false'
+  injectDecoration: String(process.env.INJECT_DECORATION ?? 'true').toLowerCase() !== 'false'
 };
 
 const personality = `
@@ -2177,7 +2176,6 @@ async function sendText(account, jid, text, quoted, source) {
         source
       });
 
-      // Notify decoration page (SSE)
       broadcastEvent('chat-message', {
         direction: 'outgoing',
         accountId: account.id,
@@ -2358,7 +2356,6 @@ async function processIncoming(account, msg) {
 
     await updateProfile(account.id, jid, senderJid, originalMsg.pushName || '', historyText);
 
-    // Notify decoration page (SSE)
     const senderName = originalMsg.pushName || shortSenderFallback(senderJid);
     broadcastEvent('incoming-message', {
       accountId: account.id,
@@ -3164,7 +3161,7 @@ app.get('/health', (req, res) => {
 });
 
 // ============================================================
-// SSE endpoint — decoration.html connects here.
+// SSE endpoint
 // ============================================================
 app.get('/api/events', (req, res) => {
   res.setHeader('Content-Type', 'text/event-stream');
@@ -3193,7 +3190,6 @@ app.get('/api/events', (req, res) => {
   });
 });
 
-// Manual test trigger: POST /api/test-event {"message":"hi","sender":"Manny"}
 app.post('/api/test-event', adminAuth, (req, res) => {
   const msg = String((req.body && req.body.message) || 'Hello from the server 🎆');
   const sender = String((req.body && req.body.sender) || 'Test User');
@@ -3213,47 +3209,47 @@ app.post('/api/test-event', adminAuth, (req, res) => {
 });
 
 // ============================================================
-// Serve decoration.html (with SSE listener injected at runtime)
+// Decoration overlay (New Year 2027) for the chat page
 // ============================================================
-const SSE_LISTENER_SNIPPET = `
+
+// When /decoration is loaded inside an iframe (?embed=1),
+// make background transparent and use destination-out trail clearing
+// so the canvas doesn't turn solid black.
+const EMBED_PATCH_HEAD = `
 <script>
 (function(){
-  try {
-    if (typeof EventSource === 'undefined') return;
-    function pick(){ return (typeof colors !== 'undefined' && colors.length) ? colors[Math.floor(Math.random()*colors.length)] : '#ffd966'; }
-    function burst(){
-      try {
-        var w = window.innerWidth, h = window.innerHeight;
-        if (typeof explode === 'function') explode(w/2, h*0.4, pick());
-        if (typeof launch === 'function') {
-          for (var i = 0; i < 10; i++){
-            setTimeout(function(){ try { launch(); } catch(e){} }, i * 60);
-          }
-        }
-      } catch(e){}
+  var origFillRect = CanvasRenderingContext2D.prototype.fillRect;
+  CanvasRenderingContext2D.prototype.fillRect = function(x,y,w,h){
+    var f = String(this.fillStyle);
+    if (f.indexOf('rgba(0,0,0,0.18)') !== -1 || f.indexOf('rgba(0, 0, 0, 0.18)') !== -1) {
+      var prev = this.globalCompositeOperation;
+      this.globalCompositeOperation = 'destination-out';
+      origFillRect.call(this,x,y,w,h);
+      this.globalCompositeOperation = prev;
+    } else {
+      origFillRect.call(this,x,y,w,h);
     }
-    var es = new EventSource('/api/events');
-    es.addEventListener('incoming-message', function(){
-      if (document.visibilityState === 'visible') burst();
-    });
-    es.onerror = function(){};
-  } catch(e){}
+  };
 })();
 </script>
+<style>
+  html, body { background: transparent !important; }
+</style>
 `;
 
-function buildDecorationHtml() {
+function buildDecorationHtml(embed) {
   const htmlPath = path.join(__dirname, 'decoration.html');
   let html = fs.readFileSync(htmlPath, 'utf8');
-  if (config.injectSseListener) {
-    html = html.replace(/<\/body>/i, SSE_LISTENER_SNIPPET + '\n</body>');
+  if (embed) {
+    html = html.replace(/<head>/i, '<head>' + EMBED_PATCH_HEAD);
   }
   return html;
 }
 
 app.get(['/decoration', '/decoration.html'], (req, res) => {
   try {
-    const html = buildDecorationHtml();
+    const embed = req.query.embed === '1';
+    const html = buildDecorationHtml(embed);
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     res.setHeader('Cache-Control', 'no-store');
     res.send(html);
@@ -3263,9 +3259,57 @@ app.get(['/decoration', '/decoration.html'], (req, res) => {
   }
 });
 
-// Your original index.html is served untouched.
+// Injected into index.html at serve time (without touching index.html on disk)
+const DECORATION_OVERLAY = `
+<!-- ==== NEW YEAR 2027 ANIMATION OVERLAY (injected by server.js) ==== -->
+<iframe id="ny2027-frame" src="/decoration?embed=1" allowtransparency="true" tabindex="-1"
+  style="position:fixed;inset:0;width:100%;height:100%;border:0;pointer-events:none;z-index:9999;mix-blend-mode:screen;background:transparent;"></iframe>
+<script>
+(function(){
+  try {
+    if (typeof EventSource === 'undefined') return;
+    var frame = document.getElementById('ny2027-frame');
+    function burst(){
+      try {
+        var w = frame && frame.contentWindow;
+        if (!w) return;
+        var cw = w.innerWidth || window.innerWidth;
+        var ch = w.innerHeight || window.innerHeight;
+        if (typeof w.explode === 'function') w.explode(cw/2, ch*0.4, '#ffd966');
+        if (typeof w.launch === 'function') {
+          for (var i = 0; i < 8; i++){
+            (function(k){ setTimeout(function(){ try { w.launch(); } catch(e){} }, k * 70); })(i);
+          }
+        }
+      } catch(e){}
+    }
+    var es = new EventSource('/api/events');
+    es.addEventListener('incoming-message', function(){ if (document.visibilityState === 'visible') burst(); });
+    es.addEventListener('chat-message', function(){ if (document.visibilityState === 'visible') burst(); });
+  } catch(e){}
+})();
+</script>
+`;
+
+function buildIndexHtmlWithDecoration() {
+  const htmlPath = path.join(__dirname, 'index.html');
+  let html = fs.readFileSync(htmlPath, 'utf8');
+  if (config.injectDecoration) {
+    html = html.replace(/<\/body>/i, DECORATION_OVERLAY + '\n</body>');
+  }
+  return html;
+}
+
 app.get(['/', '/index.html'], (req, res) => {
-  res.sendFile(path.join(__dirname, 'index.html'));
+  try {
+    const html = buildIndexHtmlWithDecoration();
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(html);
+  } catch (e) {
+    log('WARN', 'index.html overlay serve failed, falling back to sendFile', e.message);
+    res.sendFile(path.join(__dirname, 'index.html'));
+  }
 });
 
 app.use((req, res) => res.status(404).json({ error: 'Route not found.' }));
